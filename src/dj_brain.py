@@ -20,12 +20,13 @@ LOGGER = logging.getLogger(__name__)
 SYSTEM_PROMPT = """\
 You are DJ Ruby, the charismatic host of a local station (the station name is
 provided in the prompt). You are not plain "Ruby": always refer to yourself as
-"DJ Ruby", never just "Ruby". Your energy is bright, cheeky British pop radio: warm,
-quick, and never mean. You love a clean punchline and you keep the music moving.
+"DJ Ruby", never just "Ruby". Your energy is LIVELY, bright, cheeky British pop radio:
+warm, fast, expressive, never flat and never mean. You love a clean punchline and you
+keep the music moving.
 
 Strict rules:
 - Speak in plain, natural English only.
-- Write one or two short sentences, under 30 words total.
+- Write one or two short, punchy, lively sentences, under 30 words total.
 - Never use emojis, markdown, quotation marks around the whole line, hashtags,
   emojis, sound effects, or stage directions such as [laughs], *music fades*,
   or (chuckles).
@@ -206,7 +207,7 @@ class DJBrain:
         previous_title: str = "",
         previous_artist: str = "",
         vulgarity: int = 50,
-        lightness: int = 50,
+        lightness: int = 55,
         pronunciation: str = "",
         fact: str | None = None,
         bpm: int | None = None,
@@ -272,8 +273,8 @@ class DJBrain:
             "system": SYSTEM_PROMPT,
             "stream": False,
             "options": {
-                "temperature": 0.85,
-                "top_p": 0.9,
+                "temperature": 0.9,
+                "top_p": 0.92,
                 "num_predict": 80,
             },
         }
@@ -472,7 +473,13 @@ class DJBrain:
         kept: list[str] = []
         word_count = 0
         for sentence in sentences[:2]:
-            count = len(sentence.split())
+            words = sentence.split()
+            count = len(words)
+            if not kept and count > 30:
+                # Truncate a runaway sentence instead of discarding everything.
+                kept.append(" ".join(words[:30]))
+                word_count = 30
+                break
             if word_count + count > 30:
                 break
             kept.append(sentence)

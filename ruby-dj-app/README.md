@@ -36,3 +36,7 @@ The app is GUI-only. For scripting use the same HTTP API it uses:
 
 ## Disclaimer
 DISCLAIMER: AI features work offline with a locally pulled Ollama model; only external BPM/trivia/weather need a network; nothing is downloaded automatically.
+
+
+## Mix two songs
+`mix_two` / **Mix These Two Songs**: real ffmpeg `acrossfade` of two chosen **audio files**; DRM streams (Apple Music/Spotify) can't be mixed without capture.

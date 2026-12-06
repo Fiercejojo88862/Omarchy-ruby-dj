@@ -26,9 +26,11 @@ SIGNOFF_WAV = Path("/tmp/dj_cara_signoff.wav")
 _AUDIO_APPS = ("firefox", "spotify", "vlc")
 
 FM_FILTER = (
-    "highpass=f=300,"
-    "lowpass=f=3400,"
-    "acompressor=threshold=-18dB:ratio=4:attack=5:release=50,"
+    "highpass=f=280,"
+    "lowpass=f=3600,"
+    "acompressor=threshold=-18dB:ratio=4:attack=4:release=45,"
+    "equalizer=f=3000:t=q:w=1.2:g=3,"
+    "equalizer=f=12000:t=q:w=1.0:g=2,"
     "dynaudnorm"
 )
 
@@ -66,6 +68,11 @@ class AudioEngine:
             str(self.settings.piper_model),
             "--output_file",
             str(RAW_WAV),
+            # liveliness: a touch faster + more expressive prosody, light pauses
+            "--length-scale", f"{self.settings.piper_length_scale:.3f}",
+            "--noise-scale", f"{self.settings.piper_noise_scale:.3f}",
+            "--noise-w", f"{self.settings.piper_noise_w:.3f}",
+            "--sentence-silence", f"{self.settings.piper_sentence_silence:.3f}",
         ]
         LOGGER.info("Synthesizing DJ voice with Piper")
         code, _stdout, stderr = await self._run_command(
@@ -438,7 +445,7 @@ class AudioEngine:
         lowpass_hz: int,
         overlap_seconds: float,
     ) -> bool:
-        """Play the captured tail over the first seconds of the next track."""
+        """Fade the captured tail into the incoming track."""
         if self._ffmpeg is None or self._pw_play is None:
             return False
         if not path.is_file():
@@ -447,8 +454,7 @@ class AudioEngine:
         if duration is None or duration <= 0.3:
             return False
 
-        overlap = max(0.5, min(overlap_seconds, duration))
-        fade_start = max(0.0, duration - overlap)
+        overlap = min(overlap_seconds, duration)
         level = max(0.0, min(100, level_percent)) / 100
         lowpass = max(200, min(20000, lowpass_hz))
         TAIL_FX.unlink(missing_ok=True)
@@ -460,12 +466,14 @@ class AudioEngine:
             "-y",
             "-i",
             str(path),
+            "-ss",
+            f"{duration - overlap:.3f}",
             "-af",
             (
                 f"lowpass=f={lowpass},"
                 f"volume={level:.3f},"
                 "afade=t=in:st=0:d=0.15,"
-                f"afade=t=out:st={fade_start:.3f}:d={overlap:.3f}"
+                f"afade=t=out:st=0:d={overlap:.3f}"
             ),
             "-ar",
             "48000",
@@ -486,9 +494,8 @@ class AudioEngine:
             level_percent,
         )
         try:
-            code, _stdout, stderr = await self._run_command(
-                [self._pw_play, str(TAIL_FX)], timeout=60
-            )
+            async with self._announcement_lock:
+                code, _stdout, stderr = await self._play_crossfade(overlap)
         except AudioEngineError as exc:
             LOGGER.warning("Automix: playback failed: %s", exc)
             return False
@@ -500,6 +507,33 @@ class AudioEngine:
             )
             return False
         return True
+
+    async def _play_crossfade(self, duration: float) -> tuple[int, bytes, bytes]:
+        sink_ids = await self.get_firefox_sink_inputs()
+        play_command = [self._pw_play, str(TAIL_FX)]
+        if not sink_ids:
+            return await self._run_command(play_command, timeout=60)
+
+        normal = self.settings.normal_volume_percent
+        start = round(normal * 0.35)
+        self._ducked_sink_ids = set(sink_ids)
+        try:
+            await self.ramp_firefox_volume(sink_ids, start, start, steps=1, duration=0)
+            async with asyncio.TaskGroup() as tasks:
+                playback = tasks.create_task(self._run_command(play_command, timeout=60))
+                tasks.create_task(self.ramp_firefox_volume(
+                    sink_ids, start, normal, steps=20, duration=duration,
+                ))
+            return playback.result()
+        finally:
+            try:
+                await self.ramp_firefox_volume(
+                    sink_ids, normal, normal, steps=1, duration=0,
+                )
+            except Exception:
+                LOGGER.exception("Automix: could not restore player volume")
+                self.restore_now_sync()
+            self._ducked_sink_ids.clear()
 
     async def _capture_monitor_source(self) -> str | None:
         """Pick a sink monitor; never the default mic input."""
@@ -666,6 +700,63 @@ class AudioEngine:
             command += ["--target", self.settings.output_sink.strip()]
         command.append(str(audio_path))
         return command
+
+    async def mix_two_songs(
+        self,
+        song_a_path: str | Path,
+        song_b_path: str | Path,
+        output_path: str | Path,
+        *,
+        tail_seconds: float = 8.0,
+        intro_seconds: float = 8.0,
+        level_percent: int = 100,
+        lowpass_hz: int = 20000,
+        play: bool = True,
+    ) -> Path | None:
+        """Render a real crossfade mix of two audio files (not just next-track blend).
+
+        Unlike Automix (replay a captured tail over the next song), this mixes
+        two chosen songs A + B with ffmpeg acrossfade. Requires readable audio
+        files; Apple Music/Spotify DRM streams cannot be used directly.
+        """
+        if self._ffmpeg is None:
+            return None
+        a_path = Path(song_a_path).expanduser()
+        b_path = Path(song_b_path).expanduser()
+        out = Path(output_path).expanduser()
+        if not a_path.is_file() or not b_path.is_file():
+            LOGGER.warning("mix_two_songs: need two readable audio files")
+            return None
+
+        dur_a = await self._audio_duration(a_path)
+        tail = max(1.0, tail_seconds)
+        if dur_a is not None:
+            tail = max(0.5, min(tail, dur_a))
+        level = max(0, min(100, level_percent)) / 100.0
+        lowpass = max(200, min(20000, lowpass_hz))
+        out.parent.mkdir(parents=True, exist_ok=True)
+
+        command = [
+            self._ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(a_path), "-i", str(b_path),
+            "-filter_complex",
+            (
+                "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"atrim=start={max(0.0, (dur_a or tail) - tail):.3f},asetpts=PTS-STARTPTS,"
+                f"lowpass=f={lowpass},volume={level:.3f}[a];"
+                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"atrim=duration={max(1.0, intro_seconds):.3f},asetpts=PTS-STARTPTS[b];"
+                f"[a][b]acrossfade=d={tail:.3f}:c1=tri:c2=tri[out]"
+            ),
+            "-map", "[out]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(out),
+        ]
+        code, _stdout, stderr = await self._run_command(command, timeout=120)
+        if code != 0 or not out.is_file():
+            LOGGER.warning("mix_two_songs render failed: %s", self._error_text(stderr))
+            return None
+        if play and self._pw_play is not None:
+            await self._run_command(self._play_command(out), timeout=180)
+        return out
 
     async def _notify(self, text: str, summary: str = "DJ Ruby") -> None:
         """Show a desktop notification with what she is saying."""

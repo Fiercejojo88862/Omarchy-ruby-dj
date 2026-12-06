@@ -49,6 +49,8 @@ class DJOrchestrator:
         self.last_taste_at = 0.0
         self.last_track_started_at = 0.0
         self.last_pause_resume_at = 0.0
+        self._pause_pending: asyncio.Task[None] | None = None
+        self._pause_announced = False
         self._bridge_source = ""
         self.enabled = self._load_enabled()
         self.bridge.enabled = self.enabled
@@ -57,6 +59,7 @@ class DJOrchestrator:
         self._tail_path: Path | None = None
         self._tail_meta: tuple[str, str] | None = None
         self._tail_at = 0.0
+        self._tail_next: tuple[str, str] | None = None
         self._mix_task: asyncio.Task[None] | None = None
         self.phrases = PhraseBook(
             settings.project_root / "assets" / "phrases.json",
@@ -89,7 +92,10 @@ class DJOrchestrator:
                 await self.set_enabled(enabled)
             action = payload.get("action")
             if isinstance(action, str) and action:
-                await self.perform_action(action)
+                if action.strip().lower() in {"mix_two", "mix-two", "mix"}:
+                    await self._mix_two(payload)
+                else:
+                    await self.perform_action(action)
             changes = {
                 key: payload[key]
                 for key in (
@@ -121,6 +127,29 @@ class DJOrchestrator:
             if changes:
                 self.apply_controls(changes)
         return self.control_snapshot()
+
+    async def _mix_two(self, payload: dict) -> None:
+        audio_a = payload.get("audio_a") or payload.get("song_a_file") or ""
+        audio_b = payload.get("audio_b") or payload.get("song_b_file") or ""
+        song_a = payload.get("song_a") or payload.get("title_a") or ""
+        song_b = payload.get("song_b") or payload.get("title_b") or ""
+        output = payload.get("output") or "/tmp/ruby_mix.wav"
+        if not audio_a or not audio_b:
+            # Names alone can't render: Apple Music/Spotify audio is DRM; need files.
+            LOGGER.warning(
+                "mix_two needs audio_a + audio_b files (DRM streams can't be mixed); got songs=%r/%r",
+                song_a, song_b,
+            )
+            return
+        result = await self.audio.mix_two_songs(
+            audio_a, audio_b, output,
+            tail_seconds=float(payload.get("tail_seconds", 8.0) or 8.0),
+            intro_seconds=float(payload.get("intro_seconds", 8.0) or 8.0),
+            level_percent=int(payload.get("level_percent", 100) or 100),
+            lowpass_hz=int(payload.get("lowpass_hz", 20000) or 20000),
+        )
+        if result is not None:
+            self._record_last_line("MIX", f"Mixed {song_a or 'A'} + {song_b or 'B'}")
 
     async def perform_action(self, action: str) -> None:
         """One-shot Live DJ actions from the app."""
@@ -339,6 +368,7 @@ class DJOrchestrator:
             LOGGER.info("DJ Ruby switched OFF from the bar")
             self._cancel_tail()
             self._cancel_mix()
+            self._cancel_pause_pending()
             self.announcement_due = False
             self.previous_track = None
             if not self.dry_run:
@@ -363,6 +393,7 @@ class DJOrchestrator:
             LOGGER.info("Automix: skipping; no upcoming track (queue end)")
             return
         self._schedule_tail(event)
+        self._tail_next = (up_next.title.strip().casefold(), up_next.artist.strip().casefold())
         LOGGER.info(
             "Automix: tail capture queued (%.1fs remaining)",
             event.remaining or 0.0,
@@ -403,6 +434,7 @@ class DJOrchestrator:
             task.cancel()
         self._tail_path = None
         self._tail_meta = None
+        self._tail_next = None
 
     def _cancel_mix(self) -> None:
         task = self._mix_task
@@ -428,6 +460,8 @@ class DJOrchestrator:
         path = self._tail_path
         meta = self._tail_meta
         captured_at = self._tail_at
+        expected = self._tail_next
+        self._tail_next = None
         self._tail_path = None
         self._tail_meta = None
         if path is None or meta is None:
@@ -438,6 +472,10 @@ class DJOrchestrator:
         if previous is None:
             return None
         if previous[0].casefold() != meta[0] or previous[1].casefold() != meta[1]:
+            return None
+        if expected is None or expected[0] != event.title.strip().casefold():
+            return None
+        if expected[1] and expected[1] != event.artist.strip().casefold():
             return None
         return path
 
@@ -479,6 +517,7 @@ class DJOrchestrator:
             return
 
         if event.event_type is EventType.TRACK_STARTED:
+            self._cancel_mix()
             self.bridge.current_track = (event.title, event.artist)
             self._bridge_source = event.source or ""
             blend = await self._take_tail(event)
@@ -548,13 +587,57 @@ class DJOrchestrator:
             await self.bridge.clear()
 
         elif event.event_type is EventType.PLAYBACK_PAUSED:
-            if self._pause_resume_cooldown_ok():
-                await self._announce("pause", event, None)
+            await self._handle_pause_debounced(event)
 
         elif event.event_type is EventType.PLAYBACK_RESUMED:
-            if self._pause_resume_cooldown_ok():
-                await self._announce("resume", event, None)
-                self._cancel_tail()  # no outro blend after a pause/resume break
+            await self._handle_resume(event)
+
+    async def _handle_pause_debounced(self, event: MprisEvent) -> None:
+        """Only react to a real pause; ignore one-poll flapping."""
+        self._cancel_pause_pending()
+        self._pause_pending = asyncio.create_task(self._pause_after_delay(event))
+
+    async def _pause_after_delay(self, event: MprisEvent) -> None:
+        delay = max(0.0, self.settings.pause_resume_debounce_seconds)
+        try:
+            if delay:
+                await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            raise
+        # A quick resume cancels this task; reaching here means paused.
+        if not self._pause_resume_cooldown_ok():
+            return
+        # Ignore track-boundary paused flaps shortly after a track start.
+        if time.monotonic() - self.last_track_started_at < 4.0:
+            return
+        # Re-check currently reported state; don't react to a stale pause.
+        try:
+            telemetry = await self.bridge.get_playback_state()
+        except Exception:
+            telemetry = None
+        if telemetry is not None and telemetry.is_playing is True:
+            return
+        self._pause_announced = True
+        await self._announce("pause", event, None)
+
+    async def _handle_resume(self, event: MprisEvent) -> None:
+        was_pending = self._pause_pending is not None and not self._pause_pending.done()
+        self._cancel_pause_pending()
+        # Spurious pause→resume flaps don't speak at all.
+        if not (self._pause_announced or was_pending):
+            return
+        if was_pending and not self._pause_announced:
+            return
+        self._pause_announced = False
+        if self._pause_resume_cooldown_ok():
+            await self._announce("resume", event, None)
+            self._cancel_tail()  # no outro blend after a pause/resume break
+
+    def _cancel_pause_pending(self) -> None:
+        task = self._pause_pending
+        self._pause_pending = None
+        if task is not None and not task.done():
+            task.cancel()
 
     def _pause_resume_cooldown_ok(self) -> bool:
         now = time.monotonic()

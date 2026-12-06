@@ -78,6 +78,7 @@ class Settings:
     announce_every_n_tracks: int
     outro_trigger_seconds: float
     taste_judgments: bool
+    pause_resume_debounce_seconds: float
     taste_cooldown_seconds: float
     automix_enabled: bool
     automix_tail_seconds: float
@@ -96,6 +97,10 @@ class Settings:
     persona: str
     time_weather: bool
     output_sink: str
+    piper_length_scale: float
+    piper_noise_scale: float
+    piper_noise_w: float
+    piper_sentence_silence: float
     easyeffects_transition_preset: str
     easyeffects_default_preset: str
     project_root: Path = PROJECT_ROOT
@@ -152,6 +157,9 @@ def load_settings() -> Settings:
         taste_cooldown_seconds=_float_env(
             "TASTE_COOLDOWN_SECONDS", 60.0, minimum=0.0
         ),
+        pause_resume_debounce_seconds=_float_env(
+            "PAUSE_RESUME_DEBOUNCE_SECONDS", 3.0, minimum=0.0
+        ),
         automix_enabled=_bool_env("AUTOMIX_ENABLED", True),
         automix_tail_seconds=_float_env(
             "AUTOMIX_TAIL_SECONDS", 6.0, minimum=1.0
@@ -173,6 +181,10 @@ def load_settings() -> Settings:
         persona=_optional_env("PERSONA") or "ruby-dj",
         time_weather=_bool_env("TIME_WEATHER", True),
         output_sink=_optional_env("OUTPUT_SINK"),
+        piper_length_scale=_float_env("PIPER_LENGTH_SCALE", 0.95, 0.3),
+        piper_noise_scale=_float_env("PIPER_NOISE_SCALE", 0.70, 0.0),
+        piper_noise_w=_float_env("PIPER_NOISE_W", 0.85, 0.0),
+        piper_sentence_silence=_float_env("PIPER_SENTENCE_SILENCE", 0.05, 0.0),
         easyeffects_transition_preset=_optional_env(
             "EASYEFFECTS_TRANSITION_PRESET"
         ),

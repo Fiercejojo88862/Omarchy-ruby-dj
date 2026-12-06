@@ -275,3 +275,18 @@ void Backend::refreshSinks()
         emit stateChanged();
     });
 }
+
+void Backend::mixTwo()
+{
+    QJsonObject body{{QStringLiteral("action"), QStringLiteral("mix_two")},
+                     {QStringLiteral("song_a"), m_mixSongA},
+                     {QStringLiteral("song_b"), m_mixSongB},
+                     {QStringLiteral("audio_a"), m_mixFileA},
+                     {QStringLiteral("audio_b"), m_mixFileB}};
+    postControl(body);
+}
+
+void Backend::setMixSongA(const QString &v) { m_mixSongA = v; emit stateChanged(); }
+void Backend::setMixSongB(const QString &v) { m_mixSongB = v; emit stateChanged(); }
+void Backend::setMixFileA(const QString &v) { m_mixFileA = v; emit stateChanged(); }
+void Backend::setMixFileB(const QString &v) { m_mixFileB = v; emit stateChanged(); }

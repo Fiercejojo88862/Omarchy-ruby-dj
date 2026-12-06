@@ -32,6 +32,10 @@ class Backend : public QObject
     Q_PROPERTY(QString lastLine READ lastLine NOTIFY stateChanged)
     Q_PROPERTY(QString userName READ userName NOTIFY stateChanged)
     Q_PROPERTY(QString stationName READ stationName NOTIFY stateChanged)
+    Q_PROPERTY(QString mixSongA READ mixSongA NOTIFY stateChanged)
+    Q_PROPERTY(QString mixSongB READ mixSongB NOTIFY stateChanged)
+    Q_PROPERTY(QString mixFileA READ mixFileA NOTIFY stateChanged)
+    Q_PROPERTY(QString mixFileB READ mixFileB NOTIFY stateChanged)
     Q_PROPERTY(QStringList sinks READ sinks NOTIFY stateChanged)
     Q_PROPERTY(QStringList effectsPresets READ effectsPresets NOTIFY stateChanged)
     Q_PROPERTY(QString outputSink READ outputSink NOTIFY stateChanged)
@@ -68,6 +72,10 @@ public:
     QString lastLine() const { return m_lastLine; }
     QString userName() const { return m_userName; }
     QString stationName() const { return m_stationName; }
+    QString mixSongA() const { return m_mixSongA; }
+    QString mixSongB() const { return m_mixSongB; }
+    QString mixFileA() const { return m_mixFileA; }
+    QString mixFileB() const { return m_mixFileB; }
     QStringList sinks() const { return m_sinks; }
     QStringList effectsPresets() const { return m_effectsPresets; }
     QString outputSink() const { return m_outputSink; }
@@ -100,6 +108,11 @@ public:
     Q_INVOKABLE void performAction(const QString &action);
     Q_INVOKABLE void setUserName(const QString &name);
     Q_INVOKABLE void setStationName(const QString &name);
+    Q_INVOKABLE void mixTwo();
+    Q_INVOKABLE void setMixSongA(const QString &v);
+    Q_INVOKABLE void setMixSongB(const QString &v);
+    Q_INVOKABLE void setMixFileA(const QString &v);
+    Q_INVOKABLE void setMixFileB(const QString &v);
     Q_INVOKABLE void setOutputSink(const QString &name);
     Q_INVOKABLE void setEffectsPreset(const QString &name);
     Q_INVOKABLE void refreshSinks();
@@ -138,6 +151,10 @@ private:
     QString m_lastLine;
     QString m_userName = QStringLiteral("User");
     QString m_stationName;
+    QString m_mixSongA;
+    QString m_mixSongB;
+    QString m_mixFileA;
+    QString m_mixFileB;
     QStringList m_sinks;
     QStringList m_effectsPresets;
     QString m_outputSink;
