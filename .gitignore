@@ -8,7 +8,6 @@ __pycache__/
 *.onnx
 *.onnx.json
 dj-ruby.png
-ruby-dj.png
 **/controls.json
 **/enabled
 **/phrases-used.json

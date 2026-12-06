@@ -115,3 +115,7 @@ curl -s http://127.0.0.1:8765/health        # telemetry? title/artist/position/d
 
 - Only ever `kill -9` stale `src.main` processes; systemd restarts are cleaner.
 - Firefox stuck quiet? `pactl set-sink-input-volume <id> 100%`, or restart the service.
+
+
+## Art
+ — her DJ image; app icon .
