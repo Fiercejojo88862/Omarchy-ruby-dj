@@ -1,0 +1,25 @@
+pkgname=ruby-dj
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Ruby DJ controls: on/off, Automix, taste, notifications, announcement cadence"
+arch=('x86_64')
+url="https://github.com/local/ruby-dj"
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'qt6-quickcontrols2' 'ffmpeg')
+makedepends=('base-devel' 'qt6-base' 'qt6-declarative' 'qt6-quickcontrols2')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgname-$pkgver"
+    qmake6 ruby-dj.pro
+    make
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 build/ruby-dj "$pkgdir/usr/bin/ruby-dj"
+    install -Dm644 pkgbuild/ruby-dj.desktop "$pkgdir/usr/share/applications/ruby-dj.desktop"
+    install -Dm644 pkgbuild/ruby-dj.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/ruby-dj-appglyph.png"
+}
+# DISCLAIMER: AI features work offline with a locally pulled Ollama model; only external BPM/trivia/weather need a network; nothing is downloaded automatically.

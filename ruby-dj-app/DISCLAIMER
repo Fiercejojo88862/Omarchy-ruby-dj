@@ -1,0 +1,1 @@
+DISCLAIMER: AI features work offline with a locally pulled Ollama model (e.g. llama3.2:3b); only external BPM / external trivia / current weather require a Wi-Fi or Ethernet connection, falling back to local estimates when offline. Nothing is downloaded automatically.

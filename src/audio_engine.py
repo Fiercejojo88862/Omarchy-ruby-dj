@@ -1,0 +1,786 @@
+"""Piper synthesis, FM mastering, Firefox ducking, and playback."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import re
+import shutil
+import signal
+import subprocess
+from pathlib import Path
+
+from .config import Settings
+
+LOGGER = logging.getLogger(__name__)
+
+RAW_WAV = Path("/tmp/ruby_raw.wav")
+EQ_WAV = Path("/tmp/ruby_eq.wav")
+BROADCAST_WAV = Path("/tmp/ruby_broadcast.wav")
+TAIL_RAW = Path("/tmp/dj_cara_tail.wav")
+TAIL_FX = Path("/tmp/dj_cara_tail_fx.wav")
+SIGNOFF_WAV = Path("/tmp/dj_cara_signoff.wav")
+
+_AUDIO_APPS = ("firefox", "spotify", "vlc")
+
+FM_FILTER = (
+    "highpass=f=300,"
+    "lowpass=f=3400,"
+    "acompressor=threshold=-18dB:ratio=4:attack=5:release=50,"
+    "dynaudnorm"
+)
+
+
+class AudioEngineError(RuntimeError):
+    """Raised when a required audio operation fails."""
+
+
+class AudioEngine:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._announcement_lock = asyncio.Lock()
+        self._ducked_sink_ids: set[int] = set()
+        self._pactl = shutil.which("pactl")
+        self._pw_play = shutil.which("pw-play")
+        self._pw_record = shutil.which("pw-record")
+        self._ffmpeg = shutil.which("ffmpeg")
+        self._ffprobe = shutil.which("ffprobe")
+
+    async def synthesize_radio_voice(self, text: str) -> Path:
+        """Synthesize text through Piper and the FM broadcast chain."""
+        text = " ".join(text.split())
+        if not text:
+            raise AudioEngineError("Cannot synthesize empty DJ copy")
+        self.settings.validate_tts_paths()
+        if self._ffmpeg is None:
+            raise AudioEngineError("ffmpeg is not installed")
+
+        for path in (RAW_WAV, EQ_WAV, BROADCAST_WAV):
+            path.unlink(missing_ok=True)
+
+        piper_command = [
+            str(self.settings.piper_bin),
+            "--model",
+            str(self.settings.piper_model),
+            "--output_file",
+            str(RAW_WAV),
+        ]
+        LOGGER.info("Synthesizing DJ voice with Piper")
+        code, _stdout, stderr = await self._run_command(
+            piper_command,
+            timeout=90,
+            stdin_data=text.encode("utf-8"),
+        )
+        if code != 0:
+            raise AudioEngineError(
+                f"Piper failed ({code}): {self._error_text(stderr)}"
+            )
+        if not RAW_WAV.is_file() or RAW_WAV.stat().st_size < 100:
+            raise AudioEngineError("Piper produced no usable WAV output")
+
+        eq_command = [
+            self._ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(RAW_WAV),
+            "-af",
+            FM_FILTER,
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_s16le",
+            str(EQ_WAV),
+        ]
+        code, _stdout, stderr = await self._run_command(eq_command, timeout=60)
+        if code != 0 or not EQ_WAV.is_file() or EQ_WAV.stat().st_size < 100:
+            raise AudioEngineError(
+                f"ffmpeg FM mastering failed ({code}): {self._error_text(stderr)}"
+            )
+
+        stinger = self._pick_stinger()
+        if stinger is not None:
+            merged = await self._merge_stinger(stinger, EQ_WAV, BROADCAST_WAV)
+            if merged:
+                LOGGER.info("Prepended stinger: %s", stinger.name)
+                return BROADCAST_WAV
+            LOGGER.warning(
+                "Stinger merge failed; broadcasting without %s", stinger.name
+            )
+
+        EQ_WAV.replace(BROADCAST_WAV)
+        return BROADCAST_WAV
+
+    async def _merge_stinger(
+        self, stinger: Path, voice: Path, output: Path
+    ) -> bool:
+        if self._ffmpeg is None:
+            return False
+        command = [
+            self._ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(stinger),
+            "-i",
+            str(voice),
+            "-filter_complex",
+            (
+                "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"volume={0.8 * max(0.0, self.settings.dj_voice_gain):.3f}[sting];"
+                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[voice];"
+                "[sting][voice]acrossfade=d=0.2:c1=tri:c2=tri[out]"
+            ),
+            "-map",
+            "[out]",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_s16le",
+            str(output),
+        ]
+        code, _stdout, stderr = await self._run_command(command, timeout=60)
+        if code != 0 or not output.is_file() or output.stat().st_size < 100:
+            LOGGER.debug("Stinger ffmpeg error: %s", self._error_text(stderr))
+            return False
+        return True
+
+    def _pick_stinger(self) -> Path | None:
+        directory = self.settings.stingers_dir
+        if not directory.is_dir():
+            return None
+        candidates = sorted(
+            path for path in directory.glob("*.wav") if path.is_file()
+        )
+        if not candidates:
+            return None
+
+        mode = (self.settings.stinger_mode or "every").casefold()
+        if mode in {"off", "none", "no"}:
+            return None
+
+        if not hasattr(self, "_stinger_counter"):
+            self._stinger_counter = 0
+        self._stinger_counter += 1
+
+        if mode in {"every_n", "every-n"}:
+            every = max(1, self.settings.stinger_every_n)
+            if self._stinger_counter % every != 0:
+                return None
+        elif mode in {"top_of_hour", "top-of-hour"}:
+            from datetime import datetime
+
+            if datetime.now().minute != 0 and self._stinger_counter % 997 != 0:
+                return None
+
+        # Sequential cursor so "reroll next stinger" can skip forward.
+        if not hasattr(self, "_stinger_cursor"):
+            self._stinger_cursor = 0
+        chosen = candidates[self._stinger_cursor % len(candidates)]
+        return chosen
+
+    def reroll_stinger(self) -> None:
+        if not hasattr(self, "_stinger_cursor"):
+            self._stinger_cursor = 0
+        self._stinger_cursor += 1
+
+    def _choose_stinger(self) -> Path | None:
+        return self._pick_stinger()
+
+    async def get_firefox_sink_inputs(self) -> list[int]:
+        """Return PipeWire/Pulse sink-input indexes belonging to Firefox."""
+        if self._pactl is None:
+            raise AudioEngineError("pactl is not installed")
+
+        code, stdout, _stderr = await self._run_command(
+            [self._pactl, "--format=json", "list", "sink-inputs"], timeout=3
+        )
+        if code == 0:
+            try:
+                payload = json.loads(stdout.decode("utf-8", errors="replace"))
+                indexes: list[int] = []
+                if isinstance(payload, list):
+                    for entry in payload:
+                        if not isinstance(entry, dict):
+                            continue
+                        properties = entry.get("properties")
+                        if not isinstance(properties, dict):
+                            continue
+                        binary = str(properties.get("application.process.binary", ""))
+                        name = str(properties.get("application.name", ""))
+                        label = (binary + " " + name).casefold()
+                        if any(app in label for app in _AUDIO_APPS):
+                            try:
+                                indexes.append(int(entry["index"]))
+                            except (KeyError, TypeError, ValueError):
+                                continue
+                if indexes:
+                    return sorted(set(indexes))
+                if isinstance(payload, list):
+                    # Valid JSON can legitimately mean "no Firefox stream".
+                    return []
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                LOGGER.debug("pactl JSON parsing failed; using text fallback")
+
+        code, stdout, stderr = await self._run_command(
+            [self._pactl, "list", "sink-inputs"], timeout=3
+        )
+        if code != 0:
+            raise AudioEngineError(
+                f"pactl could not list sink inputs: {self._error_text(stderr)}"
+            )
+        text = stdout.decode("utf-8", errors="replace")
+        indexes = []
+        for block in re.split(r"(?=^Sink Input #\d+)", text, flags=re.MULTILINE):
+            match = re.search(r"^Sink Input #(\d+)", block, flags=re.MULTILINE)
+            if not match:
+                continue
+            if re.search(
+                r'(?im)^\s*application\.(?:process\.binary|name)\s*=\s*"[^"]*(?:firefox|spotify|vlc)',
+                block,
+            ):
+                indexes.append(int(match.group(1)))
+        return sorted(set(indexes))
+
+    async def ramp_firefox_volume(
+        self,
+        sink_ids: list[int],
+        start_pct: int,
+        end_pct: int,
+        steps: int = 10,
+        duration: float = 0.45,
+    ) -> None:
+        if not sink_ids or steps <= 0:
+            return
+        if self._pactl is None:
+            raise AudioEngineError("pactl is not installed")
+
+        start_pct = max(0, min(100, int(start_pct)))
+        end_pct = max(0, min(100, int(end_pct)))
+        delay = max(0.0, duration) / steps
+
+        for step in range(1, steps + 1):
+            percent = round(start_pct + (end_pct - start_pct) * step / steps)
+            await asyncio.gather(
+                *(
+                    self._set_sink_volume(sink_id, percent)
+                    for sink_id in sink_ids
+                )
+            )
+            if delay:
+                await asyncio.sleep(delay)
+
+    async def _set_sink_volume(self, sink_id: int, percent: int) -> None:
+        if self._pactl is None:
+            return
+        code, _stdout, stderr = await self._run_command(
+            [self._pactl, "set-sink-input-volume", str(sink_id), f"{percent}%"],
+            timeout=2,
+        )
+        if code != 0:
+            LOGGER.debug(
+                "Could not set sink input %s volume: %s",
+                sink_id,
+                self._error_text(stderr),
+            )
+
+    async def broadcast_announcement(
+        self, text: str, use_transition_fx: bool = False
+    ) -> None:
+        """Duck Firefox, play one announcement, then restore everything."""
+        async with self._announcement_lock:
+            text = " ".join(text.split())
+            if not text:
+                return
+
+            # Synthesize before touching volume: a TTS failure must not leave
+            # the music ducked with no DJ.
+            audio_path = await self.synthesize_radio_voice(text)
+
+            sink_ids = await self.get_firefox_sink_inputs()
+            transition_applied = False
+            if not sink_ids:
+                LOGGER.warning(
+                    "No Firefox sink input found; playing DJ voice without ducking"
+                )
+
+            try:
+                if use_transition_fx and self.settings.easyeffects_transition_preset:
+                    transition_applied = await self._set_easyeffects_preset(
+                        self.settings.easyeffects_transition_preset,
+                        "transition",
+                    )
+
+                if sink_ids:
+                    self._ducked_sink_ids = set(sink_ids)
+                    LOGGER.info(
+                        "Ducking Firefox inputs %s to %d%%",
+                        sink_ids,
+                        self.settings.duck_volume_percent,
+                    )
+                    await self.ramp_firefox_volume(
+                        sink_ids,
+                        self.settings.normal_volume_percent,
+                        self.settings.duck_volume_percent,
+                    )
+
+                await self._notify(text)
+
+                if self._pw_play is None:
+                    raise AudioEngineError("pw-play is not installed")
+                LOGGER.info("Broadcasting DJ Ruby announcement")
+                code, _stdout, stderr = await self._run_command(
+                    self._play_command(audio_path),
+                    timeout=180,
+                )
+                if code != 0:
+                    raise AudioEngineError(
+                        f"pw-play failed ({code}): {self._error_text(stderr)}"
+                    )
+            finally:
+                if sink_ids:
+                    try:
+                        await self.ramp_firefox_volume(
+                            sink_ids,
+                            self.settings.duck_volume_percent,
+                            self.settings.normal_volume_percent,
+                        )
+                    except Exception:
+                        LOGGER.exception("Could not restore Firefox volume")
+                        self.restore_now_sync()
+                if (
+                    transition_applied
+                    and self.settings.easyeffects_default_preset
+                ):
+                    await self._set_easyeffects_preset(
+                        self.settings.easyeffects_default_preset,
+                        "default",
+                    )
+                self._ducked_sink_ids.clear()
+
+    # ------------------------------------------------------------------
+    # Automix: capture the outgoing tail and blend it over the next intro
+    # ------------------------------------------------------------------
+
+    async def capture_firefox_tail(
+        self, duration: float, output: Path = TAIL_RAW
+    ) -> Path | None:
+        """Record the last few seconds of Firefox's audio as a mixable tail."""
+        if self._pw_record is None:
+            LOGGER.warning("Automix: pw-record is not installed")
+            return None
+        if duration <= 0:
+            return None
+        monitor = await self._capture_monitor_source()
+        if not monitor:
+            LOGGER.warning("Automix: could not resolve a sink monitor source")
+            return None
+
+        output.unlink(missing_ok=True)
+        try:
+            process = await asyncio.create_subprocess_exec(
+                self._pw_record,
+                "--target",
+                monitor,
+                "-P",
+                '{"stream.capture.sink": true}',
+                "--rate",
+                "48000",
+                "--channels",
+                "2",
+                "--format",
+                "s16",
+                str(output),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as exc:
+            LOGGER.warning("Automix: could not start pw-record: %s", exc)
+            return None
+
+        try:
+            await asyncio.sleep(duration)
+        finally:
+            if process.returncode is None:
+                process.send_signal(signal.SIGINT)
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=3)
+                except TimeoutError:
+                    process.kill()
+                    await process.wait()
+
+        if not output.is_file() or output.stat().st_size < 1000:
+            LOGGER.warning("Automix: tail capture produced no usable audio")
+            return None
+        actual = await self._audio_duration(output)
+        LOGGER.info(
+            "Automix: captured %.2fs tail from %s",
+            actual if actual is not None else duration,
+            monitor,
+        )
+        return output
+
+    async def broadcast_mix_tail(
+        self,
+        path: Path,
+        level_percent: int,
+        lowpass_hz: int,
+        overlap_seconds: float,
+    ) -> bool:
+        """Play the captured tail over the first seconds of the next track."""
+        if self._ffmpeg is None or self._pw_play is None:
+            return False
+        if not path.is_file():
+            return False
+        duration = await self._audio_duration(path)
+        if duration is None or duration <= 0.3:
+            return False
+
+        overlap = max(0.5, min(overlap_seconds, duration))
+        fade_start = max(0.0, duration - overlap)
+        level = max(0.0, min(100, level_percent)) / 100
+        lowpass = max(200, min(20000, lowpass_hz))
+        TAIL_FX.unlink(missing_ok=True)
+        command = [
+            self._ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(path),
+            "-af",
+            (
+                f"lowpass=f={lowpass},"
+                f"volume={level:.3f},"
+                "afade=t=in:st=0:d=0.15,"
+                f"afade=t=out:st={fade_start:.3f}:d={overlap:.3f}"
+            ),
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_s16le",
+            str(TAIL_FX),
+        ]
+        code, _stdout, stderr = await self._run_command(command, timeout=30)
+        if code != 0 or not TAIL_FX.is_file():
+            LOGGER.warning("Automix: blend render failed: %s", self._error_text(stderr))
+            return False
+
+        LOGGER.info(
+            "Automix: blending %.1fs tail over the new track at %d%%",
+            overlap,
+            level_percent,
+        )
+        try:
+            code, _stdout, stderr = await self._run_command(
+                [self._pw_play, str(TAIL_FX)], timeout=60
+            )
+        except AudioEngineError as exc:
+            LOGGER.warning("Automix: playback failed: %s", exc)
+            return False
+        if code != 0:
+            LOGGER.warning(
+                "Automix: pw-play failed (%s): %s",
+                code,
+                self._error_text(stderr),
+            )
+            return False
+        return True
+
+    async def _capture_monitor_source(self) -> str | None:
+        """Pick a sink monitor; never the default mic input."""
+        sinks = await self._list_sinks_raw()
+        # If the user routed DJ voice to a specific sink, capture that monitor.
+        output = (self.settings.output_sink or "").strip()
+        if output:
+            for sink in sinks:
+                if sink.get("name") == output:
+                    mon = sink.get("monitor_source")
+                    return mon or f"{output}.monitor"
+            return output if output.endswith(".monitor") else f"{output}.monitor"
+        return await self._firefox_monitor_source()
+
+    async def _list_sinks_raw(self) -> list[dict]:
+        if self._pactl is None:
+            return []
+        try:
+            code, stdout, _stderr = await self._run_command(
+                [self._pactl, "--format=json", "list", "sinks"], timeout=3
+            )
+        except AudioEngineError:
+            return []
+        if code != 0:
+            return []
+        try:
+            data = json.loads(stdout.decode("utf-8", errors="replace"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return []
+        return [s for s in data if isinstance(s, dict)] if isinstance(data, list) else []
+
+    async def _firefox_monitor_source(self) -> str | None:
+        if self._pactl is None:
+            return None
+        code, stdout, _stderr = await self._run_command(
+            [self._pactl, "--format=json", "list", "sink-inputs"], timeout=3
+        )
+        sink_index: int | None = None
+        if code == 0:
+            try:
+                inputs = json.loads(stdout.decode("utf-8", errors="replace"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                inputs = []
+            if isinstance(inputs, list):
+                for entry in inputs:
+                    if not isinstance(entry, dict):
+                        continue
+                    properties = entry.get("properties")
+                    if not isinstance(properties, dict):
+                        continue
+                    label = (
+                        str(properties.get("application.process.binary", ""))
+                        + " "
+                        + str(properties.get("application.name", ""))
+                    ).casefold()
+                    if any(app in label for app in _AUDIO_APPS):
+                        value = entry.get("sink")
+                        if isinstance(value, int):
+                            sink_index = value
+                            break
+
+        code, stdout, _stderr = await self._run_command(
+            [self._pactl, "--format=json", "list", "sinks"], timeout=3
+        )
+        if code != 0:
+            return None
+        try:
+            sinks = json.loads(stdout.decode("utf-8", errors="replace"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return None
+        if not isinstance(sinks, list):
+            return None
+        for sink in sinks:
+            if not isinstance(sink, dict):
+                continue
+            if sink_index is not None and sink.get("index") != sink_index:
+                continue
+            monitor = sink.get("monitor_source")
+            if isinstance(monitor, str) and monitor:
+                return monitor
+        return None
+
+    async def _audio_duration(self, path: Path) -> float | None:
+        if self._ffprobe is None:
+            return None
+        code, stdout, _stderr = await self._run_command(
+            [
+                self._ffprobe,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=nw=1:nk=1",
+                str(path),
+            ],
+            timeout=15,
+        )
+        if code != 0:
+            return None
+        try:
+            value = float(stdout.decode("utf-8", errors="replace").strip())
+        except ValueError:
+            return None
+        return value if value > 0 else None
+
+    # ------------------------------------------------------------------
+    # Sign-off easter egg: power down the voice with a slowing tape stop
+    # ------------------------------------------------------------------
+
+    async def broadcast_signoff(self, text: str) -> None:
+        """Duck, play a normal sign-off line, then restore."""
+        text = " ".join(text.split())
+        if not text:
+            return
+        async with self._announcement_lock:
+            audio_path = await self._render_signoff(text)
+            sink_ids = await self.get_firefox_sink_inputs()
+            try:
+                if sink_ids:
+                    self._ducked_sink_ids = set(sink_ids)
+                    await self.ramp_firefox_volume(
+                        sink_ids,
+                        self.settings.normal_volume_percent,
+                        self.settings.duck_volume_percent,
+                    )
+                await self._notify(text, summary="DJ Ruby signs off")
+                if self._pw_play is None:
+                    raise AudioEngineError("pw-play is not installed")
+                LOGGER.info("Broadcasting DJ Ruby sign-off")
+                code, _stdout, stderr = await self._run_command(
+                    self._play_command(audio_path), timeout=120
+                )
+                if code != 0:
+                    raise AudioEngineError(
+                        f"pw-play failed ({code}): {self._error_text(stderr)}"
+                    )
+            finally:
+                if sink_ids:
+                    try:
+                        await self.ramp_firefox_volume(
+                            sink_ids,
+                            self.settings.duck_volume_percent,
+                            self.settings.normal_volume_percent,
+                        )
+                    except Exception:
+                        LOGGER.exception("Could not restore Firefox volume")
+                        self.restore_now_sync()
+                self._ducked_sink_ids.clear()
+
+    async def _render_signoff(self, text: str) -> Path:
+        # Normal voice, no tape-stop/slowdown/dive — sign-off shouldn't sound
+        # scary or possessed. The easter egg is in the phrase, not the DSP.
+        return await self.synthesize_radio_voice(text)
+
+    def _play_command(self, audio_path: Path) -> list[str]:
+        if self._pw_play is None:
+            raise AudioEngineError("pw-play is not installed")
+        command = [self._pw_play]
+        gain = max(0.0, float(self.settings.dj_voice_gain))
+        if abs(gain - 1.0) > 1e-3:
+            command += ["--volume", f"{gain:.3f}"]
+        if self.settings.output_sink.strip():
+            command += ["--target", self.settings.output_sink.strip()]
+        command.append(str(audio_path))
+        return command
+
+    async def _notify(self, text: str, summary: str = "DJ Ruby") -> None:
+        """Show a desktop notification with what she is saying."""
+        if not self.settings.notifications_enabled:
+            return
+        notify = shutil.which("notify-send")
+        if notify is None:
+            return
+        command = [notify, "-a", "DJ Ruby", "-t", "8000"]
+        icon = self.settings.notification_icon
+        if icon.is_file():
+            command += ["-i", str(icon)]
+        command += [summary, text]
+        try:
+            await self._run_command(command, timeout=5)
+        except (AudioEngineError, OSError):
+            LOGGER.debug("Desktop notification failed", exc_info=True)
+
+    async def _set_easyeffects_preset(self, preset: str, phase: str) -> bool:
+        executable = shutil.which("easyeffects")
+        if executable is None:
+            LOGGER.warning("EasyEffects is not installed; skipping %s preset", phase)
+            return False
+        code, _stdout, stderr = await self._run_command(
+            [executable, "-l", preset], timeout=10
+        )
+        if code != 0:
+            LOGGER.warning(
+                "EasyEffects %s preset %r failed (%s): %s",
+                phase,
+                preset,
+                code,
+                self._error_text(stderr),
+            )
+            return False
+        LOGGER.info("EasyEffects loaded %s preset: %s", phase, preset)
+        return True
+
+    async def panic_un_duck(self) -> None:
+        """Snap everything back: volume + any transition filter."""
+        self.restore_now_sync()
+        try:
+            sink_ids = await self.get_firefox_sink_inputs()
+            for sink_id in sink_ids:
+                await self._set_sink_volume(sink_id, self.settings.normal_volume_percent)
+        except AudioEngineError:
+            pass
+        self._ducked_sink_ids.clear()
+        if shutil.which("easyeffects") and self.settings.easyeffects_default_preset:
+            await self._set_easyeffects_preset(self.settings.easyeffects_default_preset, "default")
+        LOGGER.info("Panic un-duck: Firefox restored, filters cleared")
+
+    def restore_now_sync(self) -> None:
+        """Best-effort immediate volume restore, safe for a signal handler."""
+        sinks = list(self._ducked_sink_ids)
+        self._ducked_sink_ids.clear()
+        if not sinks or self._pactl is None:
+            return
+        for sink_id in sinks:
+            try:
+                subprocess.run(
+                    [
+                        self._pactl,
+                        "set-sink-input-volume",
+                        str(sink_id),
+                        f"{self.settings.normal_volume_percent}%",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=1.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    async def _run_command(
+        self,
+        command: list[str],
+        *,
+        timeout: float,
+        stdin_data: bytes | None = None,
+    ) -> tuple[int, bytes, bytes]:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdin=(
+                    asyncio.subprocess.PIPE
+                    if stdin_data is not None
+                    else asyncio.subprocess.DEVNULL
+                ),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError as exc:
+            raise AudioEngineError(f"Command not found: {command[0]}") from exc
+        except OSError as exc:
+            raise AudioEngineError(f"Could not start {command[0]}: {exc}") from exc
+
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(stdin_data), timeout=timeout
+            )
+        except TimeoutError as exc:
+            process.kill()
+            await process.wait()
+            raise AudioEngineError(
+                f"{Path(command[0]).name} timed out after {timeout:g}s"
+            ) from exc
+        except asyncio.CancelledError:
+            process.kill()
+            await process.wait()
+            raise
+        return process.returncode or 0, stdout, stderr
+
+    @staticmethod
+    def _error_text(stderr: bytes) -> str:
+        text = stderr.decode("utf-8", errors="replace").strip()
+        return " ".join(text.split())[:400] or "no error output"

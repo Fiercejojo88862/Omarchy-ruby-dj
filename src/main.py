@@ -1,0 +1,910 @@
+"""DJ Ruby daemon entry point."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import signal
+import sys
+import json
+import shutil
+import subprocess
+import time
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from .audio_engine import AudioEngine, AudioEngineError
+from .browser_bridge import BrowserBridge, UpNext
+from .config import ConfigError, Settings, load_settings
+from .dj_brain import RETURN_LINES, SIGNOFF_LINES, DJBrain
+from .mpris_watcher import EventType, MprisEvent, MprisWatcher
+from .phrases import PhraseBook
+from .song_info import SongInfo, song_info
+
+LOGGER = logging.getLogger("dj_cara")
+
+
+class DJOrchestrator:
+    """Turn playback events into occasional, well-timed DJ announcements."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        bridge: BrowserBridge,
+        brain: DJBrain,
+        audio: AudioEngine,
+        dry_run: bool,
+    ) -> None:
+        self.settings = settings
+        self.bridge = bridge
+        self.brain = brain
+        self.audio = audio
+        self.dry_run = dry_run
+        self.track_count = 0
+        self.announcement_due = False
+        self.previous_track: tuple[str, str] | None = None
+        self.watcher: Any = None
+        self.last_taste_at = 0.0
+        self.last_track_started_at = 0.0
+        self.last_pause_resume_at = 0.0
+        self._bridge_source = ""
+        self.enabled = self._load_enabled()
+        self.bridge.enabled = self.enabled
+        self.bridge.control_state = self.control_snapshot()
+        self._tail_task: asyncio.Task[None] | None = None
+        self._tail_path: Path | None = None
+        self._tail_meta: tuple[str, str] | None = None
+        self._tail_at = 0.0
+        self._mix_task: asyncio.Task[None] | None = None
+        self.phrases = PhraseBook(
+            settings.project_root / "assets" / "phrases.json",
+            settings.state_dir / "phrases-used.json",
+            fallback={"signoff": SIGNOFF_LINES, "return": RETURN_LINES},
+        )
+
+    # ------------------------------------------------------------------
+    # Bar toggle
+    # ------------------------------------------------------------------
+
+    def _load_enabled(self) -> bool:
+        try:
+            return self.settings.enabled_flag_path.read_text().strip() != "0"
+        except OSError:
+            return True
+
+    def _save_enabled(self, enabled: bool) -> None:
+        try:
+            self.settings.state_dir.mkdir(parents=True, exist_ok=True)
+            self.settings.enabled_flag_path.write_text("1" if enabled else "0")
+        except OSError:
+            LOGGER.warning("Could not persist DJ Ruby's on/off state")
+
+    async def handle_control(self, payload: dict) -> dict:
+        """Bar/app control: on/off, live toggles, and one-shot actions."""
+        if isinstance(payload, dict):
+            enabled = payload.get("enabled")
+            if isinstance(enabled, bool):
+                await self.set_enabled(enabled)
+            action = payload.get("action")
+            if isinstance(action, str) and action:
+                await self.perform_action(action)
+            changes = {
+                key: payload[key]
+                for key in (
+                    "automix",
+                    "taste",
+                    "notifications",
+                    "announce_every_n_tracks",
+                    "vulgarity",
+                    "lightness",
+                    "outro_seconds",
+                    "taste_cooldown_seconds",
+                    "automix_tail_seconds",
+                    "automix_overlap_seconds",
+                    "automix_level_percent",
+                    "automix_lowpass_hz",
+                    "duck_volume_percent",
+                    "dj_voice_gain",
+                    "stinger_mode",
+                    "stinger_every_n",
+                    "station_name",
+                    "user_name",
+                    "persona",
+                    "time_weather",
+                    "output_sink",
+                    "easyeffects_transition_preset",
+                )
+                if key in payload
+            }
+            if changes:
+                self.apply_controls(changes)
+        return self.control_snapshot()
+
+    async def perform_action(self, action: str) -> None:
+        """One-shot Live DJ actions from the app."""
+        action = action.strip().lower().replace("-", "_")
+        current = self.bridge.current_track
+        title = current[0] or "the current track"
+        artist = current[1] or ""
+        event = MprisEvent(
+            event_type=EventType.TRACK_STARTED,
+            title=title,
+            artist=artist,
+            source="app",
+        )
+        try:
+            if action in {"speak", "speak_now"}:
+                await self._announce("intro", event, await self.bridge.get_up_next(title, artist))
+            elif action in {"roast", "roast_track", "taste"}:
+                prev = self.previous_track
+                await self._announce(
+                    "taste", event, None,
+                    previous_title=prev[0] if prev else "",
+                    previous_artist=prev[1] if prev else "",
+                )
+            elif action in {"test_voice", "test"}:
+                script = await self.brain.generate(
+                    event_type="intro",
+                    current_title=title,
+                    current_artist=artist,
+                    vulgarity=self.settings.vulgarity,
+                    lightness=self.settings.lightness,
+                )
+                if not self.dry_run:
+                    await self.audio.broadcast_announcement(script)
+                    self._record_last_line("TEST", script)
+            elif action in {"un_duck", "panic", "panic_un_duck"}:
+                await self.audio.panic_un_duck()
+                self._cancel_mix()
+            elif action in {"reroll_stinger", "skip_stinger"}:
+                self.audio.reroll_stinger()
+        except Exception:
+            LOGGER.exception("App action %s failed", action)
+
+    def _record_last_line(self, trigger: str, script: str) -> None:
+        self.bridge.last_trigger = trigger
+        self.bridge.last_line = script
+        self._sync_control_state()
+
+    def _phrase(self, name: str) -> str:
+        line = self.phrases.pick(name)
+        # Personalize station + user name in the phrase book.
+        line = line.replace("My Omarchy System", self.settings.station_name)
+        line = line.replace("User", self.settings.user_name)
+        return line
+
+    _PERSIST_KEYS = (
+        "automix", "taste", "notifications", "announce_every_n_tracks",
+        "vulgarity", "lightness", "outro_seconds", "taste_cooldown_seconds",
+        "automix_tail_seconds", "automix_overlap_seconds", "automix_level_percent",
+        "automix_lowpass_hz", "duck_volume_percent", "dj_voice_gain",
+        "stinger_mode", "stinger_every_n", "station_name", "user_name",
+        "persona", "time_weather", "output_sink", "easyeffects_transition_preset",
+    )
+
+    def _persist_controls(self) -> None:
+        snap = self.control_snapshot()
+        data = {k: snap[k] for k in self._PERSIST_KEYS if k in snap}
+        try:
+            self.settings.state_dir.mkdir(parents=True, exist_ok=True)
+            path = self.settings.state_dir / "controls.json"
+            path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        except OSError:
+            LOGGER.warning("Could not persist controls.json")
+
+    def _load_persisted_controls(self) -> None:
+        try:
+            path = self.settings.state_dir / "controls.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if isinstance(data, dict):
+            self.apply_controls(data)
+
+    def apply_controls(self, changes: dict) -> None:
+        settings = self.settings
+        notifications = self.audio.settings.notifications_enabled
+
+        if "automix" in changes and isinstance(changes["automix"], bool):
+            settings = replace(settings, automix_enabled=changes["automix"])
+        if "taste" in changes and isinstance(changes["taste"], bool):
+            settings = replace(settings, taste_judgments=changes["taste"])
+        if "time_weather" in changes and isinstance(changes["time_weather"], bool):
+            settings = replace(settings, time_weather=changes["time_weather"])
+        if "notifications" in changes and isinstance(changes["notifications"], bool):
+            notifications = changes["notifications"]
+            settings = replace(settings, notifications_enabled=notifications)
+        if "announce_every_n_tracks" in changes:
+            try:
+                every = int(changes["announce_every_n_tracks"])
+            except (TypeError, ValueError):
+                every = settings.announce_every_n_tracks
+            if every >= 1:
+                settings = replace(settings, announce_every_n_tracks=every)
+
+        for key in ("vulgarity", "lightness"):
+            if key in changes:
+                try:
+                    val = max(0, min(100, int(changes[key])))
+                except (TypeError, ValueError):
+                    continue
+                settings = replace(settings, **{key: val})
+
+        for skey in ("stinger_mode", "station_name", "user_name", "persona", "output_sink", "easyeffects_transition_preset"):
+            if skey in changes and isinstance(changes[skey], str):
+                settings = replace(settings, **{skey: changes[skey]})
+        if "dj_voice_gain" in changes:
+            try:
+                settings = replace(settings, dj_voice_gain=max(0.0, float(changes["dj_voice_gain"])))
+            except (TypeError, ValueError):
+                pass
+        if "stinger_every_n" in changes:
+            try:
+                settings = replace(settings, stinger_every_n=max(1, int(changes["stinger_every_n"])))
+            except (TypeError, ValueError):
+                pass
+
+        numeric = {
+            "outro_seconds": ("outro_trigger_seconds", 0.0, 60.0),
+            "taste_cooldown_seconds": ("taste_cooldown_seconds", 0.0, 3600.0),
+            "automix_tail_seconds": ("automix_tail_seconds", 1.0, 30.0),
+            "automix_overlap_seconds": ("automix_overlap_seconds", 0.5, 30.0),
+            "automix_level_percent": ("automix_level_percent", 0, 100),
+            "automix_lowpass_hz": ("automix_lowpass_hz", 200, 20000),
+            "duck_volume_percent": ("duck_volume_percent", 0, 100),
+        }
+        for key, (field, lo, hi) in numeric.items():
+            if key in changes:
+                try:
+                    val = float(changes[key])
+                except (TypeError, ValueError):
+                    continue
+                val = max(lo, min(hi, val))
+                if field in {"automix_level_percent", "duck_volume_percent", "automix_lowpass_hz"}:
+                    val = int(round(val))
+                settings = replace(settings, **{field: val})
+
+        self.settings = settings
+        # The audio engine holds its own copy of the immutable Settings.
+        self.audio.settings = replace(settings, notifications_enabled=notifications)
+        # Keep the watcher in sync with a changed outro window.
+        if self.watcher is not None:
+            self.watcher.outro_trigger_seconds = settings.outro_trigger_seconds
+
+        LOGGER.info("Applied control changes: %s", changes)
+        self._sync_control_state()
+        self._persist_controls()
+
+    def _sync_control_state(self) -> None:
+        self.bridge.control_state = self.control_snapshot()
+
+    def control_snapshot(self) -> dict:
+        return {
+            "enabled": self.enabled,
+            "automix": self.settings.automix_enabled,
+            "taste": self.settings.taste_judgments,
+            "notifications": self.audio.settings.notifications_enabled,
+            "announce_every_n_tracks": self.settings.announce_every_n_tracks,
+            "vulgarity": self.settings.vulgarity,
+            "lightness": self.settings.lightness,
+            "outro_seconds": self.settings.outro_trigger_seconds,
+            "taste_cooldown_seconds": self.settings.taste_cooldown_seconds,
+            "automix_tail_seconds": self.settings.automix_tail_seconds,
+            "automix_overlap_seconds": self.settings.automix_overlap_seconds,
+            "automix_level_percent": self.settings.automix_level_percent,
+            "automix_lowpass_hz": self.settings.automix_lowpass_hz,
+            "duck_volume_percent": self.settings.duck_volume_percent,
+            "dj_voice_gain": self.settings.dj_voice_gain,
+            "stinger_mode": self.settings.stinger_mode,
+            "stinger_every_n": self.settings.stinger_every_n,
+            "station_name": self.settings.station_name,
+            "user_name": self.settings.user_name,
+            "persona": self.settings.persona,
+            "time_weather": self.settings.time_weather,
+            "output_sink": self.settings.output_sink,
+            "easyeffects_transition_preset": self.settings.easyeffects_transition_preset,
+            "station_name": self.settings.station_name,
+            "last_line": self.bridge.last_line,
+            "last_trigger": self.bridge.last_trigger,
+            "network_connected": network_connected(),
+            "bridge_source": self._bridge_source,
+            "brain_mode": self.brain.last_mode,
+        }
+
+    async def set_enabled(self, enabled: bool) -> bool:
+        enabled = bool(enabled)
+        if enabled == self.enabled:
+            self.bridge.enabled = enabled
+            return self.enabled
+
+        self.enabled = enabled
+        self.bridge.enabled = enabled
+        self._sync_control_state()
+        self._save_enabled(enabled)
+
+        if enabled:
+            LOGGER.info("DJ Ruby switched ON from the bar")
+            self.previous_track = None
+            self.last_taste_at = time.monotonic()
+            if not self.dry_run:
+                try:
+                    await self.audio.broadcast_announcement(
+                        self._phrase("return")
+                    )
+                except Exception:
+                    LOGGER.exception("Could not play DJ Ruby's return line")
+        else:
+            LOGGER.info("DJ Ruby switched OFF from the bar")
+            self._cancel_tail()
+            self._cancel_mix()
+            self.announcement_due = False
+            self.previous_track = None
+            if not self.dry_run:
+                try:
+                    await self.audio.broadcast_signoff(
+                        self._phrase("signoff")
+                    )
+                except Exception:
+                    LOGGER.exception("Could not play DJ Ruby's sign-off")
+                finally:
+                    self.audio.restore_now_sync()
+        return self.enabled
+
+    # ------------------------------------------------------------------
+    # Automix tail bookkeeping
+    # ------------------------------------------------------------------
+
+    async def _maybe_schedule_tail(self, event: MprisEvent) -> None:
+        # Queue-end guard: don't cut the final song if there's no next track.
+        up_next = await self.bridge.get_up_next(event.title, event.artist)
+        if up_next is None:
+            LOGGER.info("Automix: skipping; no upcoming track (queue end)")
+            return
+        self._schedule_tail(event)
+        LOGGER.info(
+            "Automix: tail capture queued (%.1fs remaining)",
+            event.remaining or 0.0,
+        )
+
+    def _schedule_tail(self, event: MprisEvent) -> None:
+        self._cancel_tail()
+        remaining = event.remaining or 0.0
+        tail = min(self.settings.automix_tail_seconds, max(1.0, remaining))
+        delay = max(0.0, remaining - tail)
+        self._tail_task = asyncio.create_task(
+            self._capture_tail_later(delay, tail, event.title, event.artist),
+            name="automix-capture",
+        )
+
+    async def _capture_tail_later(
+        self, delay: float, tail: float, title: str, artist: str
+    ) -> None:
+        try:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            path = await self.audio.capture_firefox_tail(tail)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("Automix: tail capture failed")
+            return
+        if path is None:
+            return
+        self._tail_path = path
+        self._tail_meta = (title.casefold(), artist.casefold())
+        self._tail_at = time.monotonic()
+
+    def _cancel_tail(self) -> None:
+        task = self._tail_task
+        self._tail_task = None
+        if task is not None and not task.done():
+            task.cancel()
+        self._tail_path = None
+        self._tail_meta = None
+
+    def _cancel_mix(self) -> None:
+        task = self._mix_task
+        self._mix_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _take_tail(self, event: MprisEvent) -> Path | None:
+        task = self._tail_task
+        if task is not None and not task.done():
+            # The capture usually ends exactly at the track boundary; give it
+            # a moment to flush instead of losing the mix to scheduling jitter.
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
+            except TimeoutError:
+                task.cancel()
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                LOGGER.exception("Automix: tail task failed")
+        self._tail_task = None
+
+        path = self._tail_path
+        meta = self._tail_meta
+        captured_at = self._tail_at
+        self._tail_path = None
+        self._tail_meta = None
+        if path is None or meta is None:
+            return None
+        if time.monotonic() - captured_at > 30:
+            return None
+        previous = self.previous_track
+        if previous is None:
+            return None
+        if previous[0].casefold() != meta[0] or previous[1].casefold() != meta[1]:
+            return None
+        return path
+
+    def _start_mix(self, path: Path) -> None:
+        self._cancel_mix()
+        self._mix_task = asyncio.create_task(
+            self._broadcast_mix(path), name="automix-blend"
+        )
+
+    async def _broadcast_mix(self, path: Path) -> None:
+        try:
+            await self.audio.broadcast_mix_tail(
+                path,
+                level_percent=self.settings.automix_level_percent,
+                lowpass_hz=self.settings.automix_lowpass_hz,
+                overlap_seconds=self.settings.automix_overlap_seconds,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("Automix: blend failed")
+
+    async def aclose(self) -> None:
+        self._cancel_tail()
+        self._cancel_mix()
+
+    async def run(self, events: asyncio.Queue[MprisEvent]) -> None:
+        while True:
+            event = await events.get()
+            try:
+                await self._handle_event(event)
+            finally:
+                events.task_done()
+
+    async def _handle_event(self, event: MprisEvent) -> None:
+        self._log_event(event)
+
+        if not self.enabled:
+            return
+
+        if event.event_type is EventType.TRACK_STARTED:
+            self.bridge.current_track = (event.title, event.artist)
+            self._bridge_source = event.source or ""
+            blend = await self._take_tail(event)
+            if self.announcement_due:
+                blend = None  # the spoken intro is the transition
+                up_next = await self.bridge.get_up_next(event.title, event.artist)
+                LOGGER.info(
+                    "No outro announcement caught; using start-of-track intro"
+                )
+                await self._announce("intro", event, up_next)
+                self.announcement_due = False
+                await self.bridge.clear()
+            elif blend is None:
+                now = time.monotonic()
+                quick_skip = (
+                    self.settings.taste_judgments
+                    and self.previous_track is not None
+                    and self.previous_track[0].casefold() != event.title.casefold()
+                    and now - self.last_track_started_at <= 12.0
+                    and self.last_track_started_at > 0
+                )
+                if quick_skip:
+                    await self._announce(
+                        "skip", event, None,
+                        previous_title=self.previous_track[0],
+                        previous_artist=self.previous_track[1],
+                    )
+                else:
+                    await self._maybe_judge_taste(event)
+                self.last_track_started_at = now
+
+            if blend is not None:
+                LOGGER.info(
+                    "Automix: blending the previous tail into %s — %s",
+                    event.title or "Unknown title",
+                    event.artist or "Unknown artist",
+                )
+                self._start_mix(blend)
+
+            self.track_count += 1
+            if self.track_count % self.settings.announce_every_n_tracks == 0:
+                self.announcement_due = True
+                LOGGER.info(
+                    "Announcement due after track %d; waiting for the outro",
+                    self.track_count,
+                )
+            self.previous_track = (event.title, event.artist)
+
+        elif event.event_type is EventType.TRACK_OUTRO:
+            if (
+                self.settings.automix_enabled
+                and not self.announcement_due
+                and event.remaining
+                and event.remaining > 0
+            ):
+                await self._maybe_schedule_tail(event)
+            if not self.announcement_due:
+                return
+            up_next = await self.bridge.get_up_next(event.title, event.artist)
+            if up_next is None:
+                LOGGER.info(
+                    "Outro reached with no up-next metadata; deferring to next track"
+                )
+                return
+            await self._announce("outro", event, up_next)
+            self.announcement_due = False
+            await self.bridge.clear()
+
+        elif event.event_type is EventType.PLAYBACK_PAUSED:
+            if self._pause_resume_cooldown_ok():
+                await self._announce("pause", event, None)
+
+        elif event.event_type is EventType.PLAYBACK_RESUMED:
+            if self._pause_resume_cooldown_ok():
+                await self._announce("resume", event, None)
+                self._cancel_tail()  # no outro blend after a pause/resume break
+
+    def _pause_resume_cooldown_ok(self) -> bool:
+        now = time.monotonic()
+        if now - self.last_pause_resume_at < 4.0:
+            return False
+        self.last_pause_resume_at = now
+        return True
+
+    async def _maybe_judge_taste(self, event: MprisEvent) -> None:
+        if not self.settings.taste_judgments:
+            return
+        previous = self.previous_track
+        if previous is None or not previous[0]:
+            return
+        if (
+            previous[0].casefold() == event.title.casefold()
+            and previous[1].casefold() == event.artist.casefold()
+        ):
+            return
+        now = time.monotonic()
+        if now - self.last_taste_at < self.settings.taste_cooldown_seconds:
+            LOGGER.info("Taste judgment skipped; cooldown active")
+            return
+        self.last_taste_at = now
+        LOGGER.info(
+            "Judging taste: %s — %s to %s — %s",
+            previous[0] or "Unknown title",
+            previous[1] or "Unknown artist",
+            event.title or "Unknown title",
+            event.artist or "Unknown artist",
+        )
+        await self._announce(
+            "taste",
+            event,
+            None,
+            previous_title=previous[0],
+            previous_artist=previous[1],
+        )
+
+    async def _announce(
+        self,
+        event_type: str,
+        event: MprisEvent,
+        up_next: UpNext | None,
+        previous_title: str = "",
+        previous_artist: str = "",
+    ) -> None:
+        next_title = up_next.title if up_next else ""
+        next_artist = up_next.artist if up_next else ""
+        try:
+            info = await song_info(
+                self.brain.url,
+                self.brain.model,
+                event.title,
+                event.artist,
+                self.settings.bpm_api_url,
+            )
+            script = await self.brain.generate(
+                event_type=event_type,
+                current_title=event.title,
+                current_artist=event.artist,
+                next_title=next_title,
+                next_artist=next_artist,
+                previous_title=previous_title,
+                previous_artist=previous_artist,
+                vulgarity=self.settings.vulgarity,
+                lightness=self.settings.lightness,
+                say_name=info.say_name,
+                station_name=self.settings.station_name,
+                weather=(weather_text() if self.settings.time_weather else ""),
+                time_weather=self.settings.time_weather,
+                allow_ollama=True,
+                user_name=self.settings.user_name,
+                pronunciation=info.pronunciation,
+                fact=info.fact,
+                bpm=info.bpm,
+            )
+        except Exception:
+            LOGGER.exception("DJ brain failed unexpectedly")
+            return
+
+        if self.dry_run:
+            LOGGER.info("[DRY RUN] %s script: %s", event_type, script)
+            return
+
+        LOGGER.info("DJ Ruby says (%s): %s", event_type, script)
+        self._record_last_line(event_type.upper(), script)
+        try:
+            await self.audio.broadcast_announcement(
+                script, use_transition_fx=(event_type == "outro")
+            )
+        except AudioEngineError as exc:
+            LOGGER.error("Announcement failed: %s", exc)
+        except Exception:
+            LOGGER.exception("Announcement failed unexpectedly")
+
+    @staticmethod
+    def _log_event(event: MprisEvent) -> None:
+        if event.event_type is EventType.TRACK_STARTED:
+            LOGGER.info(
+                "TRACK_STARTED [%s]: %s — %s%s",
+                event.source,
+                event.title or "Unknown title",
+                event.artist or "Unknown artist",
+                f" [{event.album}]" if event.album else "",
+            )
+        elif event.event_type is EventType.TRACK_OUTRO:
+            LOGGER.info(
+                "TRACK_OUTRO [%s]: %s — %s (%.1fs remaining)",
+                event.source,
+                event.title or "Unknown title",
+                event.artist or "Unknown artist",
+                event.remaining or 0.0,
+            )
+        elif event.event_type is EventType.PLAYBACK_PAUSED:
+            LOGGER.info("PLAYBACK_PAUSED [%s]", event.source)
+        else:
+            LOGGER.info("PLAYBACK_RESUMED [%s]", event.source)
+
+
+async def _watch_into_queue(
+    watcher: MprisWatcher, queue: asyncio.Queue[MprisEvent]
+) -> None:
+    async for event in watcher.events():
+        await queue.put(event)
+
+
+def _install_signal_handlers(
+    audio: AudioEngine, stop_event: asyncio.Event
+) -> None:
+    loop = asyncio.get_running_loop()
+
+    def handle_signal(signum: int) -> None:
+        LOGGER.info("Received %s; restoring Firefox volume", signal.Signals(signum).name)
+        audio.restore_now_sync()
+        stop_event.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, handle_signal, sig)
+        except (NotImplementedError, RuntimeError):
+            signal.signal(sig, lambda *_: handle_signal(sig))
+
+
+async def _run_test_voice(
+    brain: DJBrain, audio: AudioEngine, stop_event: asyncio.Event
+) -> int:
+    script = await brain.generate(
+        event_type="intro",
+        current_title="the current track",
+        current_artist="the artist",
+        next_title="the next track",
+        next_artist="the next artist",
+    )
+    LOGGER.info("Test DJ script: %s", script)
+    task = asyncio.create_task(audio.broadcast_announcement(script))
+    stop_task = asyncio.create_task(stop_event.wait())
+    done, pending = await asyncio.wait(
+        {task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+    )
+    if stop_task in done and not task.done():
+        task.cancel()
+    for pending_task in pending:
+        pending_task.cancel()
+    results = await asyncio.gather(task, stop_task, return_exceptions=True)
+    for result in results:
+        if isinstance(result, Exception) and not isinstance(
+            result, asyncio.CancelledError
+        ):
+            if isinstance(result, AudioEngineError):
+                LOGGER.error("Test voice failed: %s", result)
+            else:
+                LOGGER.error("Test voice failed: %s", result)
+            return 1
+    return 0
+
+
+async def _run_daemon(
+    settings: Settings,
+    brain: DJBrain,
+    audio: AudioEngine,
+    stop_event: asyncio.Event,
+    dry_run: bool,
+) -> int:
+    bridge = BrowserBridge(settings.ws_host, settings.ws_port)
+    watcher = MprisWatcher(
+        outro_trigger_seconds=settings.outro_trigger_seconds,
+        telemetry_provider=bridge.get_playback_state,
+    )
+    orchestrator = DJOrchestrator(settings, bridge, brain, audio, dry_run)
+    orchestrator.watcher = watcher
+    orchestrator._load_persisted_controls()
+    bridge.set_control_handler(orchestrator.handle_control)
+    events: asyncio.Queue[MprisEvent] = asyncio.Queue(maxsize=100)
+
+    bridge_task = asyncio.create_task(bridge.serve(), name="browser-bridge")
+    watch_task = asyncio.create_task(
+        _watch_into_queue(watcher, events), name="mpris-watcher"
+    )
+    orchestrator_task = asyncio.create_task(
+        orchestrator.run(events), name="dj-orchestrator"
+    )
+    stop_task = asyncio.create_task(stop_event.wait(), name="stop-wait")
+
+    LOGGER.info(
+        "DJ Ruby is live. Announcing every %d tracks; outro trigger %.0fs.",
+        settings.announce_every_n_tracks,
+        settings.outro_trigger_seconds,
+    )
+    if settings.automix_enabled:
+        LOGGER.info(
+            "Automix on: %.0fs tail blended over %.0fs of the next track.",
+            settings.automix_tail_seconds,
+            settings.automix_overlap_seconds,
+        )
+    if not orchestrator.enabled:
+        LOGGER.info("DJ Ruby is currently switched OFF (persisted state).")
+    if dry_run:
+        LOGGER.info("Dry run: no Piper synthesis, ducking, or playback will occur.")
+
+    tasks = {bridge_task, watch_task, orchestrator_task, stop_task}
+    try:
+        done, pending = await asyncio.wait(
+            tasks, return_when=asyncio.FIRST_COMPLETED
+        )
+        if stop_task not in done:
+            for task in done:
+                try:
+                    task.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception as exc:
+                    LOGGER.error("Task %s stopped: %s", task.get_name(), exc)
+        stop_event.set()
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await orchestrator.aclose()
+        audio.restore_now_sync()
+    return 0
+
+
+async def async_main(
+    settings: Settings,
+    *,
+    dry_run: bool,
+    test_voice: bool,
+) -> int:
+    brain = DJBrain(settings)
+    audio = AudioEngine(settings)
+    stop_event = asyncio.Event()
+    _install_signal_handlers(audio, stop_event)
+
+    try:
+        if test_voice:
+            return await _run_test_voice(brain, audio, stop_event)
+        return await _run_daemon(settings, brain, audio, stop_event, dry_run)
+    finally:
+        audio.restore_now_sync()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dj-cara",
+        description="Local-first DJ Ruby radio host for the Ruby assistant.",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Log MPRIS events and DJ copy without TTS or audio ducking.",
+    )
+    mode.add_argument(
+        "--test-voice",
+        action="store_true",
+        help="Immediately synthesize and play one test announcement.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+        stream=sys.stdout,
+    )
+    args = build_parser().parse_args(argv)
+    try:
+        settings = load_settings()
+    except ConfigError as exc:
+        LOGGER.error("Configuration error: %s", exc)
+        return 1
+
+    LOGGER.info(
+        "DJ Ruby starting (model=%s, bridge=ws://%s:%d)",
+        settings.ollama_model,
+        settings.ws_host,
+        settings.ws_port,
+    )
+    try:
+        return asyncio.run(
+            async_main(
+                settings,
+                dry_run=args.dry_run,
+                test_voice=args.test_voice,
+            )
+        )
+    except KeyboardInterrupt:
+        return 130
+
+
+def network_connected() -> bool:
+    """Best-effort check for any non-loopback connectivity (Wi-Fi/Ethernet)."""
+    try:
+        import socket
+
+        if shutil.which("nmcli"):
+            proc = subprocess.run(
+                ["nmcli", "-t", "-f", "STATE", "general"],
+                capture_output=True, text=True, timeout=2, check=False,
+            )
+            if proc.returncode == 0:
+                return proc.stdout.strip().split(":")[-1].lower().startswith("connected")
+        # Fallback: can we reach a public DNS IP? (no DNS lookup of names)
+        with socket.create_connection(("1.1.1.1", 53), timeout=1.5):
+            return True
+    except Exception:
+        return False
+
+def weather_text() -> str:
+    """Best-effort local weather string from Omarchy, else empty."""
+    if not network_connected():
+        return ""
+    try:
+        if shutil.which("omarchy-weather-status"):
+            proc = subprocess.run(
+                ["omarchy-weather-status"], capture_output=True, text=True, timeout=3, check=False,
+            )
+            if proc.returncode == 0:
+                return " ".join(proc.stdout.split())[:200]
+    except Exception:
+        pass
+    return ""
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

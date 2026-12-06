@@ -1,0 +1,15 @@
+.env
+!.env.example
+.venv/
+build/
+__pycache__/
+*.pyc
+*.wav
+*.onnx
+*.onnx.json
+dj-ruby.png
+ruby-dj.png
+**/controls.json
+**/enabled
+**/phrases-used.json
+**/privacy.json

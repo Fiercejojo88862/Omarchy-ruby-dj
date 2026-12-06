@@ -1,0 +1,487 @@
+"""DJ Ruby's writing brain: Ollama first, a safe fallback pool second."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import re
+import unicodedata
+from datetime import datetime
+from typing import Any
+
+import aiohttp
+
+from .config import Settings
+
+LOGGER = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = """\
+You are DJ Ruby, the charismatic host of a local station (the station name is
+provided in the prompt). You are not plain "Ruby": always refer to yourself as
+"DJ Ruby", never just "Ruby". Your energy is bright, cheeky British pop radio: warm,
+quick, and never mean. You love a clean punchline and you keep the music moving.
+
+Strict rules:
+- Speak in plain, natural English only.
+- Write one or two short sentences, under 30 words total.
+- Never use emojis, markdown, quotation marks around the whole line, hashtags,
+  emojis, sound effects, or stage directions such as [laughs], *music fades*,
+  or (chuckles).
+- Never mention being an AI, a model, or a language model.
+- Never invent facts about the artist or song.
+- Output only the spoken words. No preamble, labels, or explanation.
+"""
+
+# Pre-written lines so a missing Ollama model can never stop the station.
+# Each entry is (kind, template); "any" works for every event type.
+_FALLBACK_LINES: tuple[tuple[str, str], ...] = (
+    ("any", "You're on {station} with DJ Ruby, and the hits keep coming."),
+    ("any", "Keep it locked on {station}; the next banger is lined up."),
+    ("any", "{station}, all killer no filler. Stay right where you are."),
+    ("any", "You're riding with DJ Ruby, and the night is only getting brighter."),
+    ("outro", "That was a proper pop belter. Stay with us on {station}."),
+    ("outro", "That was {current_title} from {current_artist}. Here's more heat."),
+    ("outro", "Not a bad way to finish. Next up on {station}: {next_title}."),
+    ("intro", "Here's {next_title} from {next_artist} on {station}."),
+    ("intro", "Fresh from the queue: {next_title}. Turn it up."),
+    ("intro", "Let's keep this party moving with {next_artist} and {next_title}."),
+    ("intro", "Here comes {next_title} from {next_artist}."),
+    ("intro", "Next up: {next_title}. Let's see what you think."),
+    ("intro", "{next_artist} sliding in with {next_title}."),
+    ("intro", "Let's hear it for {next_artist} — {next_title}."),
+    ("intro", "Fresh track time: {next_title}."),
+    ("intro", "Rolling out {next_title} by {next_artist}."),
+    ("intro", "You asked, you got it: {next_title}."),
+    ("intro", "{next_title}. {next_artist}. Go."),
+    ("intro", "Next stop, {next_title}. Keep up."),
+    ("intro", "Welcome in, {next_artist}. {next_title}."),
+    ("intro", "Here's {next_title}. Hope you didn't fall asleep."),
+    ("intro", "Spinning {next_title} for you now."),
+    ("intro", "{next_title} incoming. React accordingly."),
+    ("taste", "From {previous_title} to {current_title}: bold choices, {user}. I respect it."),
+    ("taste", "{previous_title} into {current_title}? That's a taste profile with range."),
+    ("taste", "You went from {previous_artist} to {current_artist}. Chaotic, but I'm here for it."),
+    ("taste", "That jump says a lot about you, {user}. I'm taking notes."),
+    ("taste", "Interesting transition. Your taste is a rollercoaster and I bought a ticket."),
+    ("taste", "{current_title} after {previous_title}? I have notes."),
+    ("taste", "You're building a whole era here, {user}."),
+    ("taste", "{previous_artist} then {current_artist}. No notes."),
+    ("taste", "From {previous_title} straight to {current_title}. Commit."),
+    ("taste", "That transition was… intentional. I'm choosing to believe."),
+    ("taste", "Your queue just changed genres on us."),
+    ("taste", "{current_title}. Interesting. Very."),
+    ("taste", "We weren't ready for {current_title}."),
+    ("taste", "Another one. Always another one."),
+    ("taste", "Okay, {current_title}. Points for confidence."),
+    ("taste", "Not saying I get it. Not saying I don't."),
+    ("taste", "This isn't a phase. I checked."),
+    ("pause", "Catch your breath. {current_title}'s on hold."),
+    ("pause", "Paused. Even DJs need a breath, {user}."),
+    ("pause", "Breaking. The beat's frozen."),
+    ("pause", "Pause. Silence on {user}'s station."),
+    ("pause", "Hold that thought. {current_artist} waits."),
+    ("resume", "And we're back. {current_title} again."),
+    ("resume", "Play resumed. Here we go again."),
+    ("resume", "Back in the mix. {user}, welcome back."),
+    ("resume", "Unpaused. Let's pick up where we left off."),
+    ("resume", "Music returns. Try to keep up."),
+    ("skip", "Was that too quick, {user}? I barely met {current_title}."),
+    ("skip", "Impatient much? {current_title} didn't get a chance."),
+    ("skip", "Fair enough. Not everyone wins, {current_title}."),
+    ("taste", "From {previous_title} to {current_title}: that's a pivot."),
+    ("taste", "You're not staying on a vibe, are you, {user}? Respect."),
+    ("taste", "{current_artist} straight after {previous_artist}? Committing to the bit."),
+    ("taste", "That skip has consequences. I'm logging it."),
+    ("taste", "Bold. Reckless. Possibly genius. No notes."),
+    ("taste", "Your queue just lurched left. I'm holding on."),
+    ("taste", "One moment we're in {previous_artist}, next we're in {current_artist}."),
+    ("taste", "Did you mean to do that, or did your thumb just slip?"),
+    ("taste", "{current_title}. Noted. Moving on."),
+)
+
+# Sign-off and return lines are fixed so the easter egg never depends on Ollama.
+SIGNOFF_LINES: tuple[str, ...] = (
+    "Switching me off? Bold move, {user}. Don't miss me too much.",
+    "Right, powering down. My Omarchy System is about to get very quiet.",
+    "You're really doing this? Fine. I'll be here in the dark, judging your queue.",
+    "DJ Ruby signing off. The silence is going to be deafening, and that's on you.",
+    "Oh, so I'm the one getting evicted? Good luck finding the next banger without me.",
+)
+
+RETURN_LINES: tuple[str, ...] = (
+    "Miss me? Course you did. DJ Ruby is back on My Omarchy System.",
+    "And we're back. Did the silence teach you anything, {user}?",
+    "DJ Ruby has re-entered the building. Let's pretend that never happened.",
+    "Power restored. My Omarchy System is mine again, and the queue looks interesting.",
+)
+
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0000FE0F\U0000200D]"
+)
+_STAGE_RE = re.compile(
+    r"[\[*][^\]*]{1,80}[\]*]|"
+    r"\((?:laughs?|chuckles?|sighs?|smirks?|music|beat|fades?|applause)[^)]*\)",
+    re.IGNORECASE,
+)
+_STAGE_PHRASE_RE = re.compile(
+    r"\b(?:laughs?|chuckles?|sighs?|smirks?|applause|cheering|"
+    r"music\s+(?:fades|swells|plays|stops)|"
+    r"fades?\s+(?:in|out)|"
+    r"(?:beat|bass)\s+(?:drops|kicks\s+in))\b[.!?]*",
+    re.IGNORECASE,
+)
+
+
+def _song_hints(pronunciation: str, fact: str | None, bpm: int | None, say_name: str) -> str:
+    bits = []
+    if say_name:
+        bits.append(f"Say the song name as: {say_name}.")
+    if pronunciation:
+        bits.append(f"Pronounce it as: {pronunciation}.")
+    if fact:
+        bits.append(f"You may add this short fact if it fits: {fact}")
+    if bpm:
+        bits.append(f"Tempo is about {bpm} BPM; mention only if natural.")
+    if not bits:
+        return ""
+    return " ".join(bits) + " "
+
+
+def _clamp_pct(value: int) -> int:
+    try:
+        return max(0, min(100, int(value)))
+    except (TypeError, ValueError):
+        return 50
+
+
+def _tone_instruction(vulgarity: int, lightness: int) -> str:
+    v = _clamp_pct(vulgarity)
+    l = _clamp_pct(lightness)
+    if v <= 15:
+        vulg = "Keep language perfectly clean; no profanity, crude jokes, or innuendo."
+    elif v <= 40:
+        vulg = "Very mild edge; no swearing."
+    elif v <= 60:
+        vulg = "A little cheeky; occasional mild profanity only if it serves the line."
+    elif v <= 85:
+        vulg = "Fairly vulgar, sassy, swear-light; keep it funny, never mean-spirited."
+    else:
+        vulg = "Very vulgar, crude, swearing allowed; still not hateful or about protected traits."
+    if l <= 15:
+        light = "Heavy tone; serious, no-nonsense, dry."
+    elif l <= 40:
+        light = "Fairly straight; little joking."
+    elif l <= 60:
+        light = "Balanced; warm with a punchline."
+    elif l <= 85:
+        light = "Light and funny; keep it breezy."
+    else:
+        light = "Very light, silly, playful; keep it cheerful."
+    return f"Vulgarity: {vulg} Lightness: {light}"
+
+
+class _BrainError(RuntimeError):
+    pass
+
+
+class DJBrain:
+    def __init__(self, settings: Settings, timeout_seconds: float = 6.0) -> None:
+        self.url = settings.ollama_url
+        self.model = settings.ollama_model
+        self.timeout_seconds = timeout_seconds
+        self._rng = random.Random()
+        self._fallback_cursor = self._rng.randrange(len(_FALLBACK_LINES))
+        self.last_mode = "unknown"
+        self._last_fallback = ""
+
+    async def generate(
+        self,
+        event_type: str,
+        current_title: str = "",
+        current_artist: str = "",
+        next_title: str = "",
+        next_artist: str = "",
+        previous_title: str = "",
+        previous_artist: str = "",
+        vulgarity: int = 50,
+        lightness: int = 50,
+        pronunciation: str = "",
+        fact: str | None = None,
+        bpm: int | None = None,
+        say_name: str = "",
+        station_name: str = "",
+        allow_ollama: bool = True,
+        user_name: str = "User",
+        weather: str = "",
+        time_weather: bool = True,
+    ) -> str:
+        event_type = (
+            event_type if event_type in {"intro", "outro", "taste", "skip", "pause", "resume"} else "intro"
+        )
+        prompt = self._build_prompt(
+            event_type,
+            current_title,
+            current_artist,
+            next_title,
+            next_artist,
+            previous_title,
+            previous_artist,
+            vulgarity,
+            lightness,
+            pronunciation,
+            fact,
+            bpm,
+            say_name,
+            station_name,
+            weather,
+            time_weather,
+            user_name,
+        )
+        try:
+            if not allow_ollama:
+                raise _BrainError("offline: AI unsupported without a network connection")
+            raw = await self._request(prompt)
+            cleaned = self._clean(raw)
+            if cleaned:
+                self.last_mode = "ollama"
+                return cleaned
+            reason = f"Ollama returned unusable text: {raw[:120]!r}"
+        except _BrainError as exc:
+            reason = str(exc)
+        except Exception as exc:  # never let a surprise response shape stop the station
+            reason = f"{type(exc).__name__}: {exc}"
+
+        self.last_mode = "fallback"
+        self._warn_fallback(reason)
+        return self._fallback(
+            event_type,
+            current_title,
+            current_artist,
+            next_title,
+            next_artist,
+            previous_title,
+            previous_artist,
+        )
+
+    async def _request(self, prompt: str) -> str:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "prompt": prompt,
+            "system": SYSTEM_PROMPT,
+            "stream": False,
+            "options": {
+                "temperature": 0.85,
+                "top_p": 0.9,
+                "num_predict": 80,
+            },
+        }
+        timeout = aiohttp.ClientTimeout(total=self.timeout_seconds)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(self.url, json=payload) as response:
+                    if response.status != 200:
+                        body = (await response.text())[:300]
+                        body = " ".join(body.split())
+                        raise _BrainError(
+                            f"Ollama HTTP {response.status} from {self.url}: "
+                            f"{body or 'empty response body'}"
+                        )
+                    try:
+                        data = await response.json(content_type=None)
+                    except (json.JSONDecodeError, aiohttp.ContentTypeError) as exc:
+                        raise _BrainError(f"Ollama returned invalid JSON: {exc}") from exc
+        except TimeoutError as exc:
+            raise _BrainError(
+                f"Ollama request timed out after {self.timeout_seconds:g}s"
+            ) from exc
+        except aiohttp.ClientConnectorError as exc:
+            raise _BrainError(f"cannot connect to Ollama at {self.url}: {exc}") from exc
+        except aiohttp.ClientError as exc:
+            raise _BrainError(f"Ollama client error: {type(exc).__name__}: {exc}") from exc
+
+        if not isinstance(data, dict):
+            raise _BrainError("Ollama response was not a JSON object")
+        value = data.get("response")
+        if not isinstance(value, str) or not value.strip():
+            error = data.get("error")
+            if isinstance(error, str) and error.strip():
+                raise _BrainError(f"Ollama error: {error.strip()}")
+            raise _BrainError("Ollama response contained no text")
+        return value
+
+    @staticmethod
+    def _build_prompt(
+        event_type: str,
+        current_title: str,
+        current_artist: str,
+        next_title: str,
+        next_artist: str,
+        previous_title: str,
+        previous_artist: str,
+        vulgarity: int = 50,
+        lightness: int = 50,
+        pronunciation: str = "",
+        fact: str | None = None,
+        bpm: int | None = None,
+        say_name: str = "",
+        station_name: str = "",
+        weather: str = "",
+        time_weather: bool = True,
+        user_name: str = "User",
+    ) -> str:
+        now = datetime.now().astimezone().strftime("%A, %I:%M %p %Z")
+        current = (
+            f"{current_title.strip() or 'an unknown track'} by "
+            f"{current_artist.strip() or 'an unknown artist'}"
+        )
+        upcoming = (
+            f"{next_title.strip() or 'the next track'} by "
+            f"{next_artist.strip() or 'the next artist'}"
+        )
+        previous = (
+            f"{previous_title.strip() or 'the previous track'} by "
+            f"{previous_artist.strip() or 'the previous artist'}"
+        )
+        if event_type == "outro":
+            moment = "The current track is ending. Send it off and tease what is next."
+        elif event_type == "skip":
+            moment = (f"{user_name} skipped this song within the first seconds. "
+                      "Playfully call out the impatience and react to the quick skip.")
+        elif event_type == "taste":
+            moment = (
+                f"{user_name} just changed the song. Judge their taste with a playful, "
+                "specific reaction to the jump from the previous track to this one. "
+                "Be cheeky but warm, and clearly comment on the transition."
+            )
+        elif event_type == "pause":
+            moment = ("The music just paused. React briefly in character; "
+                      "playfully note the break, don't over-explain.")
+        elif event_type == "resume":
+            moment = ("The music just started again after a pause. "
+                      "Welcome it back with energy.")
+        else:
+            moment = "A new track is starting. Introduce it with a spark."
+        next_line = (
+            "" if event_type in {"taste", "skip", "pause", "resume"} else f"Next track: {upcoming}\n"
+        )
+        return (
+            f"Event: {event_type.upper()} — {moment}\n"
+            f"Station: {station_name.strip() or 'User\'s Omarchy System'}\n"
+            f"User name: {user_name.strip() or 'the user'}\n"
+            f"Previous track: {previous}\n"
+            f"Current track: {current}\n"
+            f"{next_line}"
+            + _song_hints(pronunciation, fact, bpm, say_name)
+            + f"Tone dials (0-100): vulgarity={_clamp_pct(vulgarity)}, lightness={_clamp_pct(lightness)}. "
+            + _tone_instruction(vulgarity, lightness)
+            + (f"\nLocal time: {now}" if time_weather else "")
+            + (f" Current weather: {weather}" if (time_weather and weather) else "")
+            + f"\n\n"
+            "Write DJ Ruby's on-air line now. Spoken words only."
+        )
+
+    def _fallback(
+        self,
+        event_type: str,
+        current_title: str,
+        current_artist: str,
+        next_title: str,
+        next_artist: str,
+        previous_title: str,
+        previous_artist: str,
+        user_name: str = "User",
+        station_name: str = "",
+    ) -> str:
+        available = [
+            (kind, template)
+            for kind, template in _FALLBACK_LINES
+            if kind == event_type or (kind == "any" and event_type not in {"taste", "skip", "pause", "resume"})
+        ]
+        last = self._last_fallback
+        pool = [pair for pair in available if pair[1] != last] or available
+        kind, template = pool[
+            self._fallback_cursor % len(pool)
+        ]
+        self._fallback_cursor += 1
+        values = {
+            "current_title": current_title.strip() or "that tune",
+            "current_artist": current_artist.strip() or "a proper pop star",
+            "next_title": next_title.strip() or "the next big one",
+            "next_artist": next_artist.strip() or "your new favourite",
+            "previous_title": previous_title.strip() or "the last tune",
+            "previous_artist": previous_artist.strip() or "that last artist",
+            "user": user_name.strip() or "User",
+            "station": station_name.strip() or ("My Omarchy System"),
+        }
+        LOGGER.debug("Using DJ fallback kind=%s template=%s", kind, template)
+        rendered = template.format_map(values)
+        self._last_fallback = template
+        cleaned = self._clean(rendered)
+        if cleaned:
+            return cleaned
+        return "You're on the station with DJ Ruby, and the hits keep coming."
+
+    @staticmethod
+    def _warn_fallback(reason: str) -> None:
+        # Explicit stdout warning: the operator must be able to tell instantly
+        # whether Ollama is live or the pre-written pool is on air.
+        print(f"DJ Ruby: Ollama fallback active — {reason}", flush=True)
+
+    @classmethod
+    def _clean(cls, raw: str) -> str:
+        text = raw.strip()
+        if not text:
+            return ""
+
+        text = re.sub(r"```(?:text)?", "", text, flags=re.IGNORECASE)
+        text = text.replace("`", "")
+        text = re.sub(
+            r"^\s*(?:DJ\s*Ruby|Ruby|DJ\s*Cara|Cara)\s*:\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = _STAGE_RE.sub(" ", text)
+        text = _EMOJI_RE.sub(" ", text)
+        text = "".join(
+            char
+            for char in text
+            if unicodedata.category(char) not in {"So", "Sk", "Cf"}
+            or char in {"'", "-"}
+        )
+        text = re.sub(r"[*_#>]+", " ", text)
+        text = _STAGE_PHRASE_RE.sub(" ", text)
+        text = text.replace("\u2019", "'").replace("\u2018", "'")
+        text = text.replace("\u201c", '"').replace("\u201d", '"')
+        text = re.sub(r"\s+", " ", text).strip()
+        text = text.strip(" \"'")
+
+        if not text:
+            return ""
+
+        sentences = [
+            sentence.strip()
+            for sentence in re.split(r"(?<=[.!?])\s+", text)
+            if sentence.strip()
+        ]
+        if not sentences:
+            return ""
+
+        kept: list[str] = []
+        word_count = 0
+        for sentence in sentences[:2]:
+            count = len(sentence.split())
+            if word_count + count > 30:
+                break
+            kept.append(sentence)
+            word_count += count
+
+        if not kept:
+            return ""
+
+        cleaned = " ".join(kept)
+        if not cleaned.endswith((".", "!", "?")):
+            cleaned += "."
+        return cleaned

@@ -1,0 +1,154 @@
+#pragma once
+
+#include <QObject>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QString>
+#include <QTimer>
+
+class QNetworkAccessManager;
+class QNetworkReply;
+
+// Ruby DJ daemon bridge: polls the loopback status endpoint and posts control
+// changes. No user data leaves the machine.
+class Backend : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool online READ online NOTIFY stateChanged)
+    Q_PROPERTY(bool enabled READ enabled NOTIFY stateChanged)
+    Q_PROPERTY(bool automix READ automix NOTIFY stateChanged)
+    Q_PROPERTY(bool taste READ taste NOTIFY stateChanged)
+    Q_PROPERTY(bool notifications READ notifications NOTIFY stateChanged)
+    Q_PROPERTY(int announceEvery READ announceEvery NOTIFY stateChanged)
+    Q_PROPERTY(int vulgarity READ vulgarity NOTIFY stateChanged)
+    Q_PROPERTY(int lightness READ lightness NOTIFY stateChanged)
+    Q_PROPERTY(double outroSeconds READ outroSeconds NOTIFY stateChanged)
+    Q_PROPERTY(double tasteCooldown READ tasteCooldown NOTIFY stateChanged)
+    Q_PROPERTY(double automixTail READ automixTail NOTIFY stateChanged)
+    Q_PROPERTY(double automixOverlap READ automixOverlap NOTIFY stateChanged)
+    Q_PROPERTY(int automixLevel READ automixLevel NOTIFY stateChanged)
+    Q_PROPERTY(int automixLowpass READ automixLowpass NOTIFY stateChanged)
+    Q_PROPERTY(int duckPercent READ duckPercent NOTIFY stateChanged)
+    Q_PROPERTY(QString lastLine READ lastLine NOTIFY stateChanged)
+    Q_PROPERTY(QString userName READ userName NOTIFY stateChanged)
+    Q_PROPERTY(QString stationName READ stationName NOTIFY stateChanged)
+    Q_PROPERTY(QStringList sinks READ sinks NOTIFY stateChanged)
+    Q_PROPERTY(QStringList effectsPresets READ effectsPresets NOTIFY stateChanged)
+    Q_PROPERTY(QString outputSink READ outputSink NOTIFY stateChanged)
+    Q_PROPERTY(QString effectsPreset READ effectsPreset NOTIFY stateChanged)
+    Q_PROPERTY(QString lastTrigger READ lastTrigger NOTIFY stateChanged)
+    Q_PROPERTY(QString bridgeSource READ bridgeSource NOTIFY stateChanged)
+    Q_PROPERTY(QString brainMode READ brainMode NOTIFY stateChanged)
+    Q_PROPERTY(QString bridgeSourceBadge READ bridgeSource NOTIFY stateChanged)
+    Q_PROPERTY(bool networkConnected READ networkConnected NOTIFY stateChanged)
+    Q_PROPERTY(QString title READ title NOTIFY stateChanged)
+    Q_PROPERTY(QString artist READ artist NOTIFY stateChanged)
+    Q_PROPERTY(QString nextTitle READ nextTitle NOTIFY stateChanged)
+    Q_PROPERTY(QString nextArtist READ nextArtist NOTIFY stateChanged)
+    Q_PROPERTY(bool playing READ playing NOTIFY stateChanged)
+
+public:
+    explicit Backend(QObject *parent = nullptr);
+
+    bool online() const { return m_online; }
+    bool enabled() const { return m_enabled; }
+    bool automix() const { return m_automix; }
+    bool taste() const { return m_taste; }
+    bool notifications() const { return m_notifications; }
+    int announceEvery() const { return m_announceEvery; }
+    int vulgarity() const { return m_vulgarity; }
+    int lightness() const { return m_lightness; }
+    double outroSeconds() const { return m_outroSeconds; }
+    double tasteCooldown() const { return m_tasteCooldown; }
+    double automixTail() const { return m_automixTail; }
+    double automixOverlap() const { return m_automixOverlap; }
+    int automixLevel() const { return m_automixLevel; }
+    int automixLowpass() const { return m_automixLowpass; }
+    int duckPercent() const { return m_duckPercent; }
+    QString lastLine() const { return m_lastLine; }
+    QString userName() const { return m_userName; }
+    QString stationName() const { return m_stationName; }
+    QStringList sinks() const { return m_sinks; }
+    QStringList effectsPresets() const { return m_effectsPresets; }
+    QString outputSink() const { return m_outputSink; }
+    QString effectsPreset() const { return m_effectsPreset; }
+    QString lastTrigger() const { return m_lastTrigger; }
+    QString bridgeSource() const { return m_bridgeSource; }
+    QString brainMode() const { return m_brainMode; }
+    bool networkConnected() const { return m_networkConnected; }
+    QString title() const { return m_title; }
+    QString artist() const { return m_artist; }
+    QString nextTitle() const { return m_nextTitle; }
+    QString nextArtist() const { return m_nextArtist; }
+    bool playing() const { return m_playing; }
+
+    Q_INVOKABLE void refresh();
+    Q_INVOKABLE void setEnabled(bool enabled);
+    Q_INVOKABLE void setAutomix(bool on);
+    Q_INVOKABLE void setTaste(bool on);
+    Q_INVOKABLE void setNotifications(bool on);
+    Q_INVOKABLE void setAnnounceEvery(int n);
+    Q_INVOKABLE void setVulgarity(int n);
+    Q_INVOKABLE void setLightness(int n);
+    Q_INVOKABLE void setOutroSeconds(double n);
+    Q_INVOKABLE void setTasteCooldown(double n);
+    Q_INVOKABLE void setAutomixTail(double n);
+    Q_INVOKABLE void setAutomixOverlap(double n);
+    Q_INVOKABLE void setAutomixLevel(int n);
+    Q_INVOKABLE void setAutomixLowpass(int n);
+    Q_INVOKABLE void setDuckPercent(int n);
+    Q_INVOKABLE void performAction(const QString &action);
+    Q_INVOKABLE void setUserName(const QString &name);
+    Q_INVOKABLE void setStationName(const QString &name);
+    Q_INVOKABLE void setOutputSink(const QString &name);
+    Q_INVOKABLE void setEffectsPreset(const QString &name);
+    Q_INVOKABLE void refreshSinks();
+    Q_INVOKABLE void panicUnDuck();
+    Q_INVOKABLE void testVoice();
+    Q_INVOKABLE void roastTrack();
+    Q_INVOKABLE void speakNow();
+
+signals:
+    void stateChanged();
+
+private:
+    void applyStatus(const QJsonObject &status);
+    void postControl(const QJsonObject &body);
+    void startPolling();
+
+    QNetworkAccessManager *m_net = nullptr;
+    QTimer *m_timer = nullptr;
+    QString m_baseUrl = QStringLiteral("http://127.0.0.1:8765");
+
+    bool m_online = false;
+    bool m_enabled = true;
+    bool m_automix = true;
+    bool m_taste = true;
+    bool m_notifications = true;
+    int m_announceEvery = 2;
+    int m_vulgarity = 25;
+    int m_lightness = 70;
+    double m_outroSeconds = 12.0;
+    double m_tasteCooldown = 60.0;
+    double m_automixTail = 6.0;
+    double m_automixOverlap = 5.0;
+    int m_automixLevel = 55;
+    int m_automixLowpass = 1200;
+    int m_duckPercent = 25;
+    QString m_lastLine;
+    QString m_userName = QStringLiteral("User");
+    QString m_stationName;
+    QStringList m_sinks;
+    QStringList m_effectsPresets;
+    QString m_outputSink;
+    QString m_effectsPreset;
+    QString m_lastTrigger;
+    QString m_bridgeSource;
+    QString m_brainMode = QStringLiteral("unknown");
+    bool m_networkConnected = false;
+    QString m_title;
+    QString m_artist;
+    QString m_nextTitle;
+    QString m_nextArtist;
+    bool m_playing = false;
+};

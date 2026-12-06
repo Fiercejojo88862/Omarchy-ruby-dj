@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+"$ROOT/bin/build"
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/512x512/apps"
+install -m755 "$ROOT/build/ruby-dj" "$HOME/.local/bin/ruby-dj"
+install -m644 "$ROOT/pkgbuild/ruby-dj.png" "$HOME/.local/share/icons/hicolor/512x512/apps/ruby-dj-appglyph.png"
+install -m644 "$ROOT/pkgbuild/ruby-dj.desktop" "$HOME/.local/share/applications/ruby-dj.desktop"
+command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+echo "Installed ruby-dj to ~/.local/bin + launcher"
+
+echo "DISCLAIMER: AI features work offline with a locally pulled Ollama model; only external BPM/trivia/weather need a network; nothing is downloaded automatically."

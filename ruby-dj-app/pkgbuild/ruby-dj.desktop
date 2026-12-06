@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Ruby DJ
+Comment=Controls for the Ruby DJ Apple Music radio host
+Exec=ruby-dj
+Icon=ruby-dj-appglyph
+Categories=Audio;AudioVideo;
