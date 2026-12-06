@@ -12,3 +12,4 @@ dj-ruby.png
 **/enabled
 **/phrases-used.json
 **/privacy.json
+*.pkg.tar.zst
