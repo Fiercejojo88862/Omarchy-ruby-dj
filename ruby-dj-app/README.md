@@ -9,6 +9,11 @@ now-playing / up-next. Keys: **Space** toggles, **Q** quits.
 
 Build & install (Qt6 + qmake6 + make + a C++ compiler; nothing to download):
 
+**Downloadable package:** grab `ruby-dj-1.0.0-1-x86_64.pkg.tar.zst` from
+**GitHub Releases** (`v1.0.0`) and `sudo pacman -U ruby-dj-1.0.0-1-x86_64.pkg.tar.zst`, or build it
+(`bin/install`, `makepkg -f -d`, needs `qt6-quickcontrols2`). The app itself needs the
+`dj-cara.service` daemon running. Nothing is downloaded automatically.
+
 ```sh
 bin/build                 # build/ruby-dj
 bin/install-local         # install to ~/.local/bin + launcher (no sudo)
