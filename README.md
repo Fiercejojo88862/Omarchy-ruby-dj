@@ -1,5 +1,7 @@
 # DJ Ruby
 
+![DJ Ruby](assets/ruby-assistant-djversion.png)
+
 Local-first Apple Music radio host for Firefox. A Piper voice, an optional
 Ollama brain, and a synthesized stinger announce every N tracks, roast your
 music taste, and blend songs together like Apple Music Automix. Nothing needs
