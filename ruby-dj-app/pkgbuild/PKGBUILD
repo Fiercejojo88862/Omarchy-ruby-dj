@@ -20,6 +20,7 @@ package() {
     cd "$pkgname-$pkgver"
     install -Dm755 build/ruby-dj "$pkgdir/usr/bin/ruby-dj"
     install -Dm644 pkgbuild/ruby-dj.desktop "$pkgdir/usr/share/applications/ruby-dj.desktop"
-    install -Dm644 pkgbuild/ruby-dj.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/ruby-dj-appglyph.png"
+    install -Dm644 pkgbuild/ruby-dj.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/ruby-dj.png"
+    install -Dm644 pkgbuild/ruby-dj.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/ruby-dj.svg"
 }
 # DISCLAIMER: AI features work offline with a locally pulled Ollama model; only external BPM/trivia/weather need a network; nothing is downloaded automatically.
