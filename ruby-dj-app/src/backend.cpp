@@ -1,6 +1,8 @@
 #include "backend.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -14,6 +16,13 @@ Backend::Backend(QObject *parent)
     connect(m_timer, &QTimer::timeout, this, &Backend::refresh);
     startPolling();
     refresh();
+
+    // Real spectrum for the visualiser (~30 fps), independent of /status polling.
+    m_levelsTimer = new QTimer(this);
+    m_levelsTimer->setInterval(33);
+    connect(m_levelsTimer, &QTimer::timeout, this, &Backend::refreshLevels);
+    m_levelsTimer->start();
+    refreshLevels();
 }
 
 void Backend::startPolling()
@@ -300,3 +309,45 @@ void Backend::playFx(const QString &name)
 void Backend::matchTempo() { postControl(QJsonObject{{QStringLiteral("action"), QStringLiteral("match_tempo")}}); }
 void Backend::setTempo(double rate) { postControl(QJsonObject{{QStringLiteral("action"), QStringLiteral("set_tempo")},
                                                               {QStringLiteral("rate"), rate}}); }
+
+
+void Backend::refreshLevels()
+{
+    QNetworkRequest req(QUrl(m_baseUrl + QStringLiteral("/levels")));
+    req.setTransferTimeout(500);
+    QNetworkReply *reply = m_net->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            if (m_levelsAvailable || !m_bands.isEmpty()) {
+                m_levelsAvailable = false;
+                m_bands = QVariantList(24, 0);
+                m_peak = 0;
+                m_speaking = false;
+                emit levelsChanged();
+            }
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject()) return;
+        const QJsonObject s = doc.object();
+
+        QVariantList bands;
+        const QJsonArray arr = s.value(QStringLiteral("bands")).toArray();
+        for (const QJsonValue &v : arr) bands.append(v.toInt());
+        while (bands.size() < 24) bands.append(0);
+        while (bands.size() > 24) bands.removeLast();
+
+        const int peak = s.value(QStringLiteral("peak")).toInt();
+        const bool speaking = s.value(QStringLiteral("speaking")).toBool();
+        const bool available = s.value(QStringLiteral("available")).toBool(true);
+
+        if (bands == m_bands && peak == m_peak && speaking == m_speaking && available == m_levelsAvailable)
+            return;
+        m_bands = bands;
+        m_peak = peak;
+        m_speaking = speaking;
+        m_levelsAvailable = available;
+        emit levelsChanged();
+    });
+}

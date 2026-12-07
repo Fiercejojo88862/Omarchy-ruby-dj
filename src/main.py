@@ -917,6 +917,14 @@ async def _run_daemon(
     orchestrator.watcher = watcher
     orchestrator._load_persisted_controls()
     bridge.set_control_handler(orchestrator.handle_control)
+
+    from src.levels import LevelSource
+    levels = LevelSource()
+    bridge.set_level_source(
+        levels,
+        lambda: bool(getattr(audio, "_ducked_sink_ids", [])),
+    )
+    await levels.start()
     events: asyncio.Queue[MprisEvent] = asyncio.Queue(maxsize=100)
 
     bridge_task = asyncio.create_task(bridge.serve(), name="browser-bridge")
@@ -966,6 +974,7 @@ async def _run_daemon(
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await levels.stop()
         await orchestrator.aclose()
         audio.restore_now_sync()
     return 0

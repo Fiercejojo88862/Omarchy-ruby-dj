@@ -80,9 +80,15 @@ class BrowserBridge:
         self.last_trigger: str = ""
         self.current_track: tuple[str, str] = ("", "")
         self._control_handler: Any = None
+        self.level_source: Any = None      # src.levels.LevelSource
+        self._speaking_fn: Any = None      # callable -> bool
 
     def set_control_handler(self, handler: Any) -> None:
         self._control_handler = handler
+
+    def set_level_source(self, source: Any, speaking_fn: Any) -> None:
+        self.level_source = source
+        self._speaking_fn = speaking_fn
 
     async def serve(self) -> None:
         app = web.Application(client_max_size=32 * 1024)
@@ -93,6 +99,7 @@ class BrowserBridge:
         app.router.add_get("/health", self._handle_health)
         app.router.add_get("/status", self._handle_status)
         app.router.add_get("/sinks", self._handle_sinks)
+        app.router.add_get("/levels", self._handle_levels)
         app.router.add_get("/easyeffects", self._handle_easyeffects)
         app.router.add_post("/control", self._handle_control)
         app.router.add_route("OPTIONS", "/control", self._handle_options)
@@ -179,6 +186,23 @@ class BrowserBridge:
             },
             headers=_CORS_HEADERS,
         )
+
+    async def _handle_levels(self, _request: web.Request) -> web.Response:
+        speaking = False
+        if callable(self._speaking_fn):
+            try:
+                speaking = bool(self._speaking_fn())
+            except Exception:  # noqa: BLE001
+                speaking = False
+        if self.level_source is None:
+            zeros = [0] * 24
+            payload = {"ok": True, "bands": zeros, "peak": 0, "speaking": speaking,
+                       "available": False, "error": "levels not ready"}
+        else:
+            payload = self.level_source.snapshot(
+                speaking=speaking, enabled=self.enabled,
+            )
+        return web.json_response(payload, headers=_CORS_HEADERS)
 
     async def _handle_sinks(self, _request: web.Request) -> web.Response:
         sinks = await self._list_sinks()

@@ -50,6 +50,10 @@ class Backend : public QObject
     Q_PROPERTY(QString nextTitle READ nextTitle NOTIFY stateChanged)
     Q_PROPERTY(QString nextArtist READ nextArtist NOTIFY stateChanged)
     Q_PROPERTY(bool playing READ playing NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList bands READ bands NOTIFY levelsChanged)
+    Q_PROPERTY(int peak READ peak NOTIFY levelsChanged)
+    Q_PROPERTY(bool speaking READ speaking NOTIFY levelsChanged)
+    Q_PROPERTY(bool levelsAvailable READ levelsAvailable NOTIFY levelsChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -89,8 +93,13 @@ public:
     QString nextTitle() const { return m_nextTitle; }
     QString nextArtist() const { return m_nextArtist; }
     bool playing() const { return m_playing; }
+    QVariantList bands() const { return m_bands; }
+    int peak() const { return m_peak; }
+    bool speaking() const { return m_speaking; }
+    bool levelsAvailable() const { return m_levelsAvailable; }
 
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void refreshLevels();
     Q_INVOKABLE void setEnabled(bool enabled);
     Q_INVOKABLE void setAutomix(bool on);
     Q_INVOKABLE void setTaste(bool on);
@@ -126,6 +135,7 @@ public:
 
 signals:
     void stateChanged();
+    void levelsChanged();
 
 private:
     void applyStatus(const QJsonObject &status);
@@ -134,6 +144,7 @@ private:
 
     QNetworkAccessManager *m_net = nullptr;
     QTimer *m_timer = nullptr;
+    QTimer *m_levelsTimer = nullptr;
     QString m_baseUrl = QStringLiteral("http://127.0.0.1:8765");
 
     bool m_online = false;
@@ -171,4 +182,8 @@ private:
     QString m_nextTitle;
     QString m_nextArtist;
     bool m_playing = false;
+    QVariantList m_bands;
+    int m_peak = 0;
+    bool m_speaking = false;
+    bool m_levelsAvailable = false;
 };

@@ -46,16 +46,6 @@ ApplicationWindow {
                     Label { text: backend.enabled && backend.playing ? qsTr("ON AIR • LET'S MIX") : (backend.enabled ? qsTr("armed & ready") : qsTr("standing by")); color: "#ffd166"; font.pixelSize: 10; font.bold: true }
                 }
                 Item { Layout.fillWidth: true }
-                Row { spacing: 3; height: 24; anchors.verticalCenter: undefined
-                    Repeater { model: 4
-                        Rectangle { width: 4; height: 8 + index * 3; radius: 2; color: index % 2 ? "#ffd166" : "#e0115f"; anchors.bottom: parent.bottom
-                            SequentialAnimation on height { loops: Animation.Infinite; running: backend.enabled && backend.playing
-                                NumberAnimation { to: 6 + index * 3; duration: 300 + index * 90 }
-                                NumberAnimation { to: 12 + index * 4; duration: 300 + index * 90 }
-                            }
-                        }
-                    }
-                }
                 Switch {
                     id: master
                     checked: backend.enabled
@@ -80,6 +70,17 @@ ApplicationWindow {
                 Label { text: backend.brainMode === "ollama" ? qsTr("Ollama Live") : qsTr("Fallback Pool"); color: "#9aa3ad"; font.pixelSize: 11 }
                 Label { text: backend.networkConnected ? qsTr("Wi-Fi/Net") : qsTr("Offline"); color: "#9aa3ad"; font.pixelSize: 11 }
                 Item { Layout.fillWidth: true }
+            }
+
+            VisualizerPane {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 170
+                bands: backend.bands
+                peak: backend.peak
+                speaking: backend.speaking
+                playing: backend.playing
+                active: backend.enabled
+                available: backend.levelsAvailable && backend.online
             }
 
             // Now playing
