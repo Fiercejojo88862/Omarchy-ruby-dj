@@ -64,6 +64,8 @@ void Backend::applyStatus(const QJsonObject &s)
     m_playing = s.value(QStringLiteral("is_playing")).toBool(false);
     // Optional live control echoes, if the daemon reports them.
     m_automix = s.value(QStringLiteral("automix")).toBool(m_automix);
+    m_autoFx = s.value(QStringLiteral("auto_fx")).toBool(m_autoFx);
+    m_autoTempoMatch = s.value(QStringLiteral("auto_tempo_match")).toBool(m_autoTempoMatch);
     m_taste = s.value(QStringLiteral("taste")).toBool(m_taste);
     m_notifications = s.value(QStringLiteral("notifications")).toBool(m_notifications);
     m_announceEvery = s.value(QStringLiteral("announce_every_n_tracks")).toInt(m_announceEvery);
@@ -121,6 +123,20 @@ void Backend::setAutomix(bool on)
     m_automix = on;
     emit stateChanged();
     postControl(QJsonObject{{QStringLiteral("automix"), on}});
+}
+
+void Backend::setAutoFx(bool on)
+{
+    m_autoFx = on;
+    emit stateChanged();
+    postControl(QJsonObject{{QStringLiteral("auto_fx"), on}});
+}
+
+void Backend::setAutoTempoMatch(bool on)
+{
+    m_autoTempoMatch = on;
+    emit stateChanged();
+    postControl(QJsonObject{{QStringLiteral("auto_tempo_match"), on}});
 }
 
 void Backend::setTaste(bool on)

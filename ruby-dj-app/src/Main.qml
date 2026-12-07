@@ -155,20 +155,28 @@ ApplicationWindow {
                 DjButton { Layout.fillWidth: true; text: qsTr("Mix These Two Songs"); accent: "#0ea5a4"; enabled: backend.online; onClicked: backend.mixTwo() }
             }
 
-            // FX + tempo
-            RowLayout { Layout.fillWidth: true; spacing: 6
-                DjButton { text: qsTr("Scratch"); Layout.fillWidth: true; accent: "#f59e0b"; enabled: backend.online; onClicked: backend.playFx("scratch") }
-                DjButton { text: qsTr("Rewind"); Layout.fillWidth: true; accent: "#38bdf8"; enabled: backend.online; onClicked: backend.playFx("rewind") }
-                DjButton { text: qsTr("Clap"); Layout.fillWidth: true; accent: "#f472b6"; enabled: backend.online; onClicked: backend.playFx("clap") }
-            }
-            RowLayout { Layout.fillWidth: true; spacing: 6
-                DjButton { text: qsTr("Airhorn"); Layout.fillWidth: true; accent: "#ef4444"; enabled: backend.online; onClicked: backend.playFx("airhorn") }
-                DjButton { text: qsTr("Beat Drop"); Layout.fillWidth: true; accent: "#a78bfa"; enabled: backend.online; onClicked: backend.playFx("beat_drop") }
-                DjButton { text: qsTr("Needle"); Layout.fillWidth: true; accent: "#34d399"; enabled: backend.online; onClicked: backend.playFx("needle_drop") }
-            }
-            RowLayout { Layout.fillWidth: true; spacing: 6
-                DjButton { text: qsTr("Match Next BPM"); Layout.fillWidth: true; accent: "#0ea5a4"; enabled: backend.online; onClicked: backend.matchTempo() }
-                DjButton { text: qsTr("Reset Tempo"); Layout.fillWidth: true; accent: "#64748b"; enabled: backend.online; onClicked: backend.setTempo(1.0) }
+            // Ruby runs DJ effects + tempo herself; no per-effect buttons.
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 6
+                Switch {
+                    Layout.fillWidth: true
+                    text: qsTr("Ruby auto effects: scratches, rewinds, claps, drops, horn")
+                    checked: backend.autoFx
+                    onToggled: backend.setAutoFx(checked)
+                    enabled: backend.online
+                }
+                Switch {
+                    Layout.fillWidth: true
+                    text: qsTr("Ruby matches BPM / tempo to next track when known")
+                    checked: backend.autoTempoMatch
+                    onToggled: backend.setAutoTempoMatch(checked)
+                    enabled: backend.online
+                }
+                Label {
+                    Layout.fillWidth: true; wrapMode: Text.WordWrap
+                    color: "#6b7480"; font.pixelSize: 10
+                    text: qsTr("She picks scratches, rewinds, needle drops, scratch bursts, claps, beat drops, airhorn accents, and safe BPM rate matching. She only changes BPM when current + next BPM are known.")
+                }
             }
 
             // Live DJ action bar

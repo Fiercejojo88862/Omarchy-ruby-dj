@@ -42,6 +42,11 @@ class DJOrchestrator:
         self.brain = brain
         self.audio = audio
         self.dry_run = dry_run
+        self.auto_fx = True
+        self.auto_tempo_match = True
+        self._auto_fx_last = ""
+        self._auto_fx_count = 0
+        self._tempo_match_last_key = ""
         self.track_count = 0
         self.announcement_due = False
         self.previous_track: tuple[str, str] | None = None
@@ -116,6 +121,8 @@ class DJOrchestrator:
                 key: payload[key]
                 for key in (
                     "automix",
+                    "auto_fx",
+                    "auto_tempo_match",
                     "taste",
                     "notifications",
                     "announce_every_n_tracks",
@@ -164,10 +171,59 @@ class DJOrchestrator:
         })
         LOGGER.info("set_tempo rate=%.3f preserve_pitch=%s sent=%d", rate, preserve_pitch, sent)
 
-    async def _match_tempo_to_next(self) -> None:
+    def _pick_auto_fx(self, choices: list[str]) -> str:
+        pool = [name for name in choices if name != self._auto_fx_last] or list(choices)
+        if not pool:
+            return ""
+        self._auto_fx_count += 1
+        name = pool[(self._auto_fx_count - 1) % len(pool)]
+        self._auto_fx_last = name
+        return name
+
+    async def _play_auto_fx(self, choices: list[str], volume: float = 0.7) -> None:
+        if not self.auto_fx or self.dry_run or not choices:
+            return
+        name = self._pick_auto_fx(choices)
+        if not name:
+            return
+        try:
+            LOGGER.info("Ruby FX: %s", name)
+            await self.audio.play_fx(name, volume=volume)
+        except Exception as exc:
+            LOGGER.warning("Ruby FX %s failed: %s", name, exc)
+
+    @staticmethod
+    def _pre_fx_choices(event_type: str) -> list[str]:
+        if event_type == "outro":
+            return ["rewind", "scratch", "scratch_burst", "needle_drop"]
+        if event_type in {"taste", "skip", "pause", "resume"}:
+            return ["scratch_burst", "scratch", "rewind", "clap"]
+        if event_type == "intro":
+            return ["scratch", "rewind", "needle_drop", "scratch_burst", "clap"]
+        return ["scratch", "scratch_burst", "rewind"]
+
+    @staticmethod
+    def _post_fx_choices(event_type: str) -> list[str]:
+        if event_type == "intro":
+            return ["clap", "scratch_burst", "beat_drop", "airhorn"]
+        if event_type == "outro":
+            return ["rewind", "clap", "beat_drop", "scratch_burst"]
+        if event_type in {"taste", "skip", "resume"}:
+            return ["scratch_burst", "clap", "rewind"]
+        if event_type == "pause":
+            return ["scratch", "scratch_burst"]
+        return []
+
+    async def _match_tempo_to_next(
+        self,
+        starting_title: str | None = None,
+        starting_artist: str | None = None,
+    ) -> None:
         """Match current song tempo to the next song's BPM when both are known."""
         current = self.bridge.current_track
-        title, artist = current[0], current[1]
+        title = starting_title or current[0]
+        artist = starting_artist or current[1]
+        starting_key = (title.strip().casefold(), artist.strip().casefold())
         try:
             up_next = await self.bridge.get_up_next(title, artist)
         except Exception:
@@ -195,6 +251,12 @@ class DJOrchestrator:
                 current_bpm, next_bpm,
             )
             return
+        now_playing = self.bridge.current_track
+        if starting_key:
+            current_key = (now_playing[0].strip().casefold(), now_playing[1].strip().casefold())
+            if current_key != starting_key:
+                LOGGER.info("match_tempo: track changed during BPM lookup; skipping")
+                return
         rate = max(0.85, min(1.2, next_bpm / current_bpm))
         await self._set_tempo({"rate": rate, "preserve_pitch": True})
 
@@ -275,7 +337,7 @@ class DJOrchestrator:
         return line
 
     _PERSIST_KEYS = (
-        "automix", "taste", "notifications", "announce_every_n_tracks",
+        "automix", "auto_fx", "auto_tempo_match", "taste", "notifications", "announce_every_n_tracks",
         "vulgarity", "lightness", "outro_seconds", "taste_cooldown_seconds",
         "automix_tail_seconds", "automix_overlap_seconds", "automix_level_percent",
         "automix_lowpass_hz", "duck_volume_percent", "dj_voice_gain",
@@ -308,6 +370,10 @@ class DJOrchestrator:
 
         if "automix" in changes and isinstance(changes["automix"], bool):
             settings = replace(settings, automix_enabled=changes["automix"])
+        if "auto_fx" in changes and isinstance(changes["auto_fx"], bool):
+            self.auto_fx = changes["auto_fx"]
+        if "auto_tempo_match" in changes and isinstance(changes["auto_tempo_match"], bool):
+            self.auto_tempo_match = changes["auto_tempo_match"]
         if "taste" in changes and isinstance(changes["taste"], bool):
             settings = replace(settings, taste_judgments=changes["taste"])
         if "time_weather" in changes and isinstance(changes["time_weather"], bool):
@@ -383,6 +449,8 @@ class DJOrchestrator:
         return {
             "enabled": self.enabled,
             "automix": self.settings.automix_enabled,
+            "auto_fx": self.auto_fx,
+            "auto_tempo_match": self.auto_tempo_match,
             "taste": self.settings.taste_judgments,
             "notifications": self.audio.settings.notifications_enabled,
             "announce_every_n_tracks": self.settings.announce_every_n_tracks,
@@ -590,6 +658,21 @@ class DJOrchestrator:
             self._cancel_mix()
             self.bridge.current_track = (event.title, event.artist)
             self._bridge_source = event.source or ""
+
+            track_key = (event.title.strip().casefold(), event.artist.strip().casefold())
+            if self.auto_fx and not self.announcement_due and self.previous_track != (event.title, event.artist):
+                await self._play_auto_fx(["rewind", "needle_drop", "scratch"], volume=0.55)
+            if self.auto_tempo_match:
+                tempo_key = f"{track_key[0]}|{track_key[1]}"
+                if tempo_key and tempo_key != self._tempo_match_last_key:
+                    self._tempo_match_last_key = tempo_key
+                    try:
+                        await self._match_tempo_to_next(
+                            starting_title=event.title,
+                            starting_artist=event.artist,
+                        )
+                    except Exception:
+                        LOGGER.exception("Automatic tempo match failed")
             blend = await self._take_tail(event)
             if self.announcement_due:
                 blend = None  # the spoken intro is the transition
@@ -812,9 +895,11 @@ class DJOrchestrator:
         LOGGER.info("DJ Ruby says (%s): %s", event_type, script)
         self._record_last_line(event_type.upper(), script)
         try:
+            await self._play_auto_fx(self._pre_fx_choices(event_type), volume=0.68)
             await self.audio.broadcast_announcement(
                 script, use_transition_fx=(event_type == "outro")
             )
+            await self._play_auto_fx(self._post_fx_choices(event_type), volume=0.72)
         except AudioEngineError as exc:
             LOGGER.error("Announcement failed: %s", exc)
         except Exception:

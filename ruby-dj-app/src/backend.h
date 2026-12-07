@@ -17,6 +17,8 @@ class Backend : public QObject
     Q_PROPERTY(bool online READ online NOTIFY stateChanged)
     Q_PROPERTY(bool enabled READ enabled NOTIFY stateChanged)
     Q_PROPERTY(bool automix READ automix NOTIFY stateChanged)
+    Q_PROPERTY(bool autoFx READ autoFx NOTIFY stateChanged)
+    Q_PROPERTY(bool autoTempoMatch READ autoTempoMatch NOTIFY stateChanged)
     Q_PROPERTY(bool taste READ taste NOTIFY stateChanged)
     Q_PROPERTY(bool notifications READ notifications NOTIFY stateChanged)
     Q_PROPERTY(int announceEvery READ announceEvery NOTIFY stateChanged)
@@ -61,6 +63,8 @@ public:
     bool online() const { return m_online; }
     bool enabled() const { return m_enabled; }
     bool automix() const { return m_automix; }
+    bool autoFx() const { return m_autoFx; }
+    bool autoTempoMatch() const { return m_autoTempoMatch; }
     bool taste() const { return m_taste; }
     bool notifications() const { return m_notifications; }
     int announceEvery() const { return m_announceEvery; }
@@ -102,6 +106,8 @@ public:
     Q_INVOKABLE void refreshLevels();
     Q_INVOKABLE void setEnabled(bool enabled);
     Q_INVOKABLE void setAutomix(bool on);
+    Q_INVOKABLE void setAutoFx(bool on);
+    Q_INVOKABLE void setAutoTempoMatch(bool on);
     Q_INVOKABLE void setTaste(bool on);
     Q_INVOKABLE void setNotifications(bool on);
     Q_INVOKABLE void setAnnounceEvery(int n);
@@ -150,6 +156,8 @@ private:
     bool m_online = false;
     bool m_enabled = true;
     bool m_automix = true;
+    bool m_autoFx = true;
+    bool m_autoTempoMatch = true;
     bool m_taste = true;
     bool m_notifications = true;
     int m_announceEvery = 2;
