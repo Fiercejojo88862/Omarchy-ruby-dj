@@ -116,45 +116,27 @@ Item {
             border.color: root.speaking ? "#e0115f" : "#e0115f88"
             Behavior on scale { NumberAnimation { duration: 70; easing.type: Easing.OutCubic } }
 
-            // Ruby gem accent on her forehead
-            Rectangle {
-                anchors.top: parent.top
-                anchors.topMargin: parent.height * 0.18
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 10; height: 10; radius: 2
-                rotation: 45
-                color: root.active ? "#e0115f" : "#4a2030"
+            // Ruby herself, centred.
+            Image {
+                id: rubyFaceImg
+                anchors.fill: parent
+                anchors.margins: 3
+                source: "qrc:/assets/ruby-dj-face.png"
+                fillMode: Image.PreserveAspectCrop
+                smooth: true
+                mipmap: true
+                opacity: root.active ? 1.0 : 0.4
+                Behavior on opacity { NumberAnimation { duration: 200 } }
             }
-
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: -6
-                spacing: parent.width * 0.14
-                Rectangle { // left eye
-                    width: 7; height: 9 + root.energy * 2; radius: 3
-                    color: root.active ? "#f4f0f4" : "#5a6068"
-                    Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: 1; width: 3; height: 3; radius: 2; color: "#101418" }
-                }
-                Rectangle { // right eye
-                    width: 7; height: 9 + root.energy * 2; radius: 3
-                    color: root.active ? "#f4f0f4" : "#5a6068"
-                    Rectangle { anchors.centerIn: parent; anchors.verticalCenterOffset: 1; width: 3; height: 3; radius: 2; color: "#101418" }
-                }
-            }
-
-            // Mouth — amplitude follows real voice/music energy; opens when she speaks.
+            // speaking highlight sweep
             Rectangle {
-                id: mouth
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: parent.height * 0.18
-                width: parent.width * (0.24 + root.mouthAmp * 0.10)
-                height: 3 + root.mouthAmp * (root.speaking ? 16 : 10)
-                radius: width / 2
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 4 + root.mouthAmp * 10
                 color: root.speaking ? "#e0115f" : "#ffd166"
+                opacity: root.mouthAmp * 0.55
                 Behavior on height { NumberAnimation { duration: 45 } }
-                Behavior on width { NumberAnimation { duration: 45 } }
             }
         }
 
