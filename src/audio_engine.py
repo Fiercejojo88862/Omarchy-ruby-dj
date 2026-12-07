@@ -758,6 +758,63 @@ class AudioEngine:
             await self._run_command(self._play_command(out), timeout=180)
         return out
 
+    async def play_fx(self, name: str, volume: float = 0.9) -> bool:
+        """Render + play a short DJ effect (scratches, rewind, airhorn, drop)."""
+        if self._ffmpeg is None or self._pw_play is None:
+            return False
+        name = name.strip().lower().replace("-", "_")
+        out = Path("/tmp/dj_cara_fx.wav")
+        out.unlink(missing_ok=True)
+        vol = max(0.0, min(1.5, float(volume)))
+
+        samples = {
+            # classic vinyl scratch / scrape
+            "scratch": "aevalsrc='(0.9*sin(2*PI*(900+520*sin(2*PI*t*23))*t))*(1-abs(sin(2*PI*t*17)))':d=0.55",
+            "scratch_burst": "aevalsrc='0.85*(1-exp(-t*30))*sin(2*PI*(1100+760*sin(2*PI*t*41))*t)':d=0.35",
+            # rewind / backspin
+            "rewind": "aevalsrc='0.75*sin(2*PI*(420+1200*(1-t))*t)*sin(2*PI*t*30)':d=0.45",
+            # needle drop + scratch
+            "needle_drop": "aevalsrc='0.5*sin(2*PI*(1400+500*t)*t)*exp(-t*12)+0.3*sin(2*PI*320*t)':d=0.5",
+            # airhorn
+            "airhorn": "sine=frequency=440:duration=0.5",
+            # beat drop kick + riser
+            "beat_drop": "sine=frequency=90:duration=0.4",
+            # clap
+            "clap": "anoisesrc=d=0.18:color=white",
+        }
+
+        if name in {"airhorn", "clap", "beat_drop", "scratch", "scratch_burst", "rewind", "needle_drop"}:
+            source = samples[name]
+            if name == "airhorn":
+                filter = "volume=0.85,afreqshift=shift=-20"
+            elif name == "clap":
+                filter = "highpass=f=800,volume=0.9,afade=t=out:st=0.02:d=0.12"
+            elif name == "beat_drop":
+                filter = "volume=1.0,afade=t=in:st=0:d=0.02,asetrate=48000,aresample=48000"
+            else:
+                filter = "volume=0.9"
+        else:
+            # unknown fx: synthesize a scratch anyway
+            source = samples["scratch"]
+            filter = "volume=0.9"
+
+        # Stereoize + gain.
+        command = [
+            self._ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", source,
+            "-af", f"aformat=sample_rates=48000:channel_layouts=stereo,{filter},volume={vol:.3f}",
+            "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(out),
+        ]
+        code, _stdout, stderr = await self._run_command(command, timeout=30)
+        if code != 0 or not out.is_file():
+            LOGGER.warning("FX %s render failed: %s", name, self._error_text(stderr))
+            return False
+        try:
+            await self._run_command(self._play_command(out), timeout=15)
+        except AudioEngineError:
+            return False
+        return True
+
     async def _notify(self, text: str, summary: str = "DJ Ruby") -> None:
         """Show a desktop notification with what she is saying."""
         if not self.settings.notifications_enabled:

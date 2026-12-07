@@ -181,9 +181,9 @@ def load_settings() -> Settings:
         persona=_optional_env("PERSONA") or "ruby-dj",
         time_weather=_bool_env("TIME_WEATHER", True),
         output_sink=_optional_env("OUTPUT_SINK"),
-        piper_length_scale=_float_env("PIPER_LENGTH_SCALE", 0.95, 0.3),
-        piper_noise_scale=_float_env("PIPER_NOISE_SCALE", 0.70, 0.0),
-        piper_noise_w=_float_env("PIPER_NOISE_W", 0.85, 0.0),
+        piper_length_scale=_float_env("PIPER_LENGTH_SCALE", 0.88, 0.3),
+        piper_noise_scale=_float_env("PIPER_NOISE_SCALE", 0.85, 0.0),
+        piper_noise_w=_float_env("PIPER_NOISE_W", 0.95, 0.0),
         piper_sentence_silence=_float_env("PIPER_SENTENCE_SILENCE", 0.05, 0.0),
         easyeffects_transition_preset=_optional_env(
             "EASYEFFECTS_TRANSITION_PRESET"

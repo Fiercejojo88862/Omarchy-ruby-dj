@@ -290,3 +290,13 @@ void Backend::setMixSongA(const QString &v) { m_mixSongA = v; emit stateChanged(
 void Backend::setMixSongB(const QString &v) { m_mixSongB = v; emit stateChanged(); }
 void Backend::setMixFileA(const QString &v) { m_mixFileA = v; emit stateChanged(); }
 void Backend::setMixFileB(const QString &v) { m_mixFileB = v; emit stateChanged(); }
+
+void Backend::playFx(const QString &name)
+{
+    postControl(QJsonObject{{QStringLiteral("action"), QStringLiteral("fx")},
+                            {QStringLiteral("name"), name}});
+}
+
+void Backend::matchTempo() { postControl(QJsonObject{{QStringLiteral("action"), QStringLiteral("match_tempo")}}); }
+void Backend::setTempo(double rate) { postControl(QJsonObject{{QStringLiteral("action"), QStringLiteral("set_tempo")},
+                                                              {QStringLiteral("rate"), rate}}); }

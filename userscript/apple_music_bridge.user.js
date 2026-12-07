@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Apple Music → DJ Cara Queue Bridge
 // @namespace    ruby.dj-cara.apple-music
-// @version      2.5.0
+// @version      2.6.0
 // @description  Sends MusicKit/DOM playback telemetry and the next queued track to DJ Cara.
 // @author       User / Ruby
 // @match        https://music.apple.com/*
@@ -1042,6 +1042,34 @@
     // ---------------------------------------------------------------------
     // Transport: WebSocket first, GM_xmlhttpRequest fallback
     // ---------------------------------------------------------------------
+    function setPlaybackRate(rate, preservePitch) {
+        let value = Number(rate);
+        if (!Number.isFinite(value) || value <= 0) value = 1;
+        value = Math.max(0.75, Math.min(1.5, value));
+        const preserve = preservePitch !== false;
+        // Browser media element tempo, pitch-preserving when supported.
+        for (const element of deepQueryAll("audio,video")) {
+            try { element.playbackRate = value; } catch (_e) {}
+            try { element.preservesPitch = preserve; } catch (_e) {}
+            try { element.webkitPreservesPitch = preserve; } catch (_e) {}
+        }
+        // MusicKit tempo hooks when available.
+        if (musicKit) {
+            try { musicKit.playbackRate = value; } catch (_e) {}
+            try { if (musicKit.player) musicKit.player.playbackRate = value; } catch (_e) {}
+        }
+    }
+
+    function handleServerMessage(raw) {
+        let msg;
+        try { msg = JSON.parse(String(raw)); } catch (_e) { return; }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "set_tempo" || msg.type === "set_speed") {
+            setPlaybackRate(msg.rate ?? msg.speed ?? msg.tempo_rate, msg.preserve_pitch ?? msg.preserves_pitch);
+        }
+    }
+
+
 
     function getHttpRequest() {
         try {
@@ -1166,6 +1194,9 @@
             return;
         }
 
+        socket.addEventListener("message", (event) => {
+            try { handleServerMessage(event.data); } catch (_e) {}
+        });
         socket.addEventListener("open", () => {
             reconnectDelay = RECONNECT_MIN_MS;
             httpFallbackLogged = false;
@@ -1320,7 +1351,7 @@
         window.addEventListener("focus", () => emitPlaybackState(true));
     }
 
-    console.info(`${LOG_PREFIX} playback bridge v2.5.0 loaded`);
+    console.info(`${LOG_PREFIX} playback bridge v2.6.0 loaded`);
     connectWebSocket();
     pollMusicKit();
     window.setInterval(pollMusicKit, MUSICKIT_POLL_MS);

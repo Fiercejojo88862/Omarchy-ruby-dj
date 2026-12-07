@@ -1,0 +1,70 @@
+#!/bin/bash
+# After `omarchy update`: rebuild + reinstall Ruby DJ (DJ Ruby control panel),
+# restart dj-cara.service + shell, keep her bar widget + daemon current.
+# Never touches /usr/share/omarchy. Nothing is downloaded automatically.
+
+RUN_USER=${SUDO_USER:-$(id -un)}
+if [[ $RUN_USER == root ]]; then
+  RUN_USER=$(stat -c '%U' /run/user/*/bus 2>/dev/null | grep -v '^root$' | head -1)
+fi
+[[ -n $RUN_USER && $RUN_USER != root ]] || exit 0
+
+HOME_DIR=$(getent passwd "$RUN_USER" | cut -d: -f6)
+[[ -n $HOME_DIR ]] || exit 0
+
+APP="$HOME_DIR/omarchy-siri/dj_cara/ruby-dj-app"
+DJ="$HOME_DIR/omarchy-siri/dj_cara"
+LOG_DIR="$HOME_DIR/.local/state/dj-cara"
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+LOG="$LOG_DIR/ruby-dj-update.log"
+
+[[ -x "$APP/bin/install-local" ]] || exit 0
+
+RUID=$(id -u "$RUN_USER" 2>/dev/null || true)
+[[ -n $RUID ]] || exit 0
+
+as_user() {
+  if [[ $(id -u) -eq 0 ]]; then
+    sudo -u "$RUN_USER" \
+      XDG_RUNTIME_DIR="/run/user/$RUID" \
+      DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$RUID/bus" \
+      HOME="$HOME_DIR" "$@"
+  else
+    "$@"
+  fi
+}
+
+fail() {
+  echo "Ruby DJ update failed: $1" >>"$LOG"
+  if command -v omarchy-notification-send >/dev/null 2>&1; then
+    as_user omarchy-notification-send -u critical "Ruby DJ update failed" "$1" 2>/dev/null || true
+  elif command -v notify-send >/dev/null 2>&1; then
+    as_user notify-send -u critical "Ruby DJ update failed" "$1" 2>/dev/null || true
+  fi
+  exit 0   # never break `omarchy update`
+}
+
+echo "Rebuilding Ruby DJ…"
+if ! as_user "$APP/bin/install-local" >>"$LOG" 2>&1; then
+  fail "app rebuild failed (see $LOG)"
+fi
+
+# dj-cara Python daemon + userscript + bar plugin are pure config/source; restart.
+if [[ -x "$DJ/.venv/bin/python" ]]; then
+  as_user "$DJ/.venv/bin/python" -m compileall -q "$DJ/src" >>"$LOG" 2>&1 || fail "python check failed"
+fi
+
+as_user systemctl --user restart dj-cara.service >>"$LOG" 2>&1 || true
+
+# Bar widget + plugin need a shell reload; hot reload usually covers it.
+as_user omarchy restart shell >>"$LOG" 2>&1 || true
+
+# Check bar layout; auto-restore ONLY on drift.
+if [[ -x "$HOME_DIR/.config/omarchy/bar-baseline/verify.sh" ]]; then
+  if ! as_user "$HOME_DIR/.config/omarchy/bar-baseline/verify.sh" >>"$LOG" 2>&1; then
+    echo "Bar drifted; restoring baseline" >>"$LOG"
+    as_user fix-top-bar >>"$LOG" 2>&1 || true
+  fi
+fi
+
+echo "Ruby DJ updated."

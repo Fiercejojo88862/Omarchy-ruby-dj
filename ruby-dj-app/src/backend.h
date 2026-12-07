@@ -117,6 +117,9 @@ public:
     Q_INVOKABLE void setEffectsPreset(const QString &name);
     Q_INVOKABLE void refreshSinks();
     Q_INVOKABLE void panicUnDuck();
+    Q_INVOKABLE void playFx(const QString &name);
+    Q_INVOKABLE void matchTempo();
+    Q_INVOKABLE void setTempo(double rate);
     Q_INVOKABLE void testVoice();
     Q_INVOKABLE void roastTrack();
     Q_INVOKABLE void speakNow();

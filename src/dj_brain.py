@@ -21,7 +21,7 @@ SYSTEM_PROMPT = """\
 You are DJ Ruby, the charismatic host of a local station (the station name is
 provided in the prompt). You are not plain "Ruby": always refer to yourself as
 "DJ Ruby", never just "Ruby". Your energy is LIVELY, bright, cheeky British pop radio:
-warm, fast, expressive, never flat and never mean. You love a clean punchline and you
+warm, FAST, expressive, never flat and never mean. Sound like you mean it. You love a clean punchline and you
 keep the music moving.
 
 Strict rules:
@@ -30,6 +30,8 @@ Strict rules:
 - Never use emojis, markdown, quotation marks around the whole line, hashtags,
   emojis, sound effects, or stage directions such as [laughs], *music fades*,
   or (chuckles).
+- Vary your openings; do NOT start with "Alright", "Okay", "Right", "Well",
+  "So", "Now", or "And we're back"; lead with substance or the song.
 - Never mention being an AI, a model, or a language model.
 - Never invent facts about the artist or song.
 - Output only the spoken words. No preamble, labels, or explanation.
@@ -273,9 +275,9 @@ class DJBrain:
             "system": SYSTEM_PROMPT,
             "stream": False,
             "options": {
-                "temperature": 0.9,
+                "temperature": 0.92,
                 "top_p": 0.92,
-                "num_predict": 80,
+                "num_predict": 90,
             },
         }
         timeout = aiohttp.ClientTimeout(total=self.timeout_seconds)
@@ -346,7 +348,13 @@ class DJBrain:
             f"{previous_artist.strip() or 'the previous artist'}"
         )
         if event_type == "outro":
-            moment = "The current track is ending. Send it off and tease what is next."
+            moment = (
+                "The current track has only a few seconds left; the final gap is coming. "
+                "Send it off and read aloud the name of the FOLLOWING song that comes next, "
+                "including its artist. Speak over any short silence gap between tracks. "
+                "Do not invent details beyond the song name/artist given; if unknown, "
+                "say the next song is on its way without a title."
+            )
         elif event_type == "skip":
             moment = (f"{user_name} skipped this song within the first seconds. "
                       "Playfully call out the impatience and react to the quick skip.")
@@ -364,9 +372,15 @@ class DJBrain:
                       "Welcome it back with energy.")
         else:
             moment = "A new track is starting. Introduce it with a spark."
-        next_line = (
-            "" if event_type in {"taste", "skip", "pause", "resume"} else f"Next track: {upcoming}\n"
-        )
+        if event_type in {"taste", "skip", "pause", "resume"}:
+            next_line = ""
+        elif event_type == "outro":
+            next_line = (
+                f"FOLLOWING SONG NAME: {next_title.strip() or 'the next track'} — "
+                f"{next_artist.strip() or 'the next artist'}\n"
+            )
+        else:
+            next_line = f"Next track: {upcoming}\n"
         return (
             f"Event: {event_type.upper()} — {moment}\n"
             f"Station: {station_name.strip() or 'User\'s Omarchy System'}\n"
@@ -444,6 +458,18 @@ class DJBrain:
             text,
             flags=re.IGNORECASE,
         )
+        # Drop repetitive filler openers ("Alright, ...", "Okay, ...").
+        for _ in range(4):
+            stripped = re.sub(
+                r"^(?:alright|alrighty|okay|ok|right|well|so|now|anyway)\b[,!:.\s-]+",
+                "",
+                text.strip(),
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            if stripped == text.strip():
+                break
+            text = stripped
         text = _STAGE_RE.sub(" ", text)
         text = _EMOJI_RE.sub(" ", text)
         text = "".join(

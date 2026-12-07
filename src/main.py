@@ -92,8 +92,24 @@ class DJOrchestrator:
                 await self.set_enabled(enabled)
             action = payload.get("action")
             if isinstance(action, str) and action:
-                if action.strip().lower() in {"mix_two", "mix-two", "mix"}:
+                action_key = action.strip().lower().replace("-", "_")
+                if action_key in {"mix_two", "mix"}:
                     await self._mix_two(payload)
+                elif action_key in {
+                    "fx", "scratch", "disc_scratch", "scratch_burst",
+                    "rewind", "backspin", "airhorn", "beat_drop", "clap",
+                    "needle_drop", "scrape",
+                }:
+                    fx = payload.get("name") or payload.get("fx") or (
+                        "scratch" if action_key in {"scratch", "disc_scratch", "scrape"}
+                        else "rewind" if action_key == "backspin"
+                        else action_key
+                    )
+                    await self.audio.play_fx(str(fx), float(payload.get("volume", 0.9) or 0.9))
+                elif action_key in {"set_tempo", "set_speed", "set_bpm"}:
+                    await self._set_tempo(payload)
+                elif action_key in {"match_tempo", "match_bpm", "match_next", "match_next_bpm"}:
+                    await self._match_tempo_to_next()
                 else:
                     await self.perform_action(action)
             changes = {
@@ -127,6 +143,60 @@ class DJOrchestrator:
             if changes:
                 self.apply_controls(changes)
         return self.control_snapshot()
+
+    async def _set_tempo(self, payload: dict) -> None:
+        """Adjust the browser song speed, preserving pitch when supported."""
+        try:
+            rate = float(payload.get("rate") or payload.get("speed") or payload.get("tempo_rate") or 1.0)
+        except (TypeError, ValueError):
+            rate = 1.0
+        if payload.get("bpm") and payload.get("current_bpm"):
+            try:
+                rate = float(payload["bpm"]) / float(payload["current_bpm"])
+            except (TypeError, ValueError, ZeroDivisionError):
+                rate = 1.0
+        rate = max(0.75, min(1.5, rate))
+        preserve_pitch = payload.get("preserve_pitch", payload.get("preserves_pitch", True)) is not False
+        sent = await self.bridge.send_to_browser({
+            "type": "set_tempo",
+            "rate": rate,
+            "preserve_pitch": preserve_pitch,
+        })
+        LOGGER.info("set_tempo rate=%.3f preserve_pitch=%s sent=%d", rate, preserve_pitch, sent)
+
+    async def _match_tempo_to_next(self) -> None:
+        """Match current song tempo to the next song's BPM when both are known."""
+        current = self.bridge.current_track
+        title, artist = current[0], current[1]
+        try:
+            up_next = await self.bridge.get_up_next(title, artist)
+        except Exception:
+            up_next = None
+        next_title = up_next.title if up_next else ""
+        next_artist = up_next.artist if up_next else ""
+        if not title or not next_title:
+            LOGGER.info("match_tempo needs current + next track; got %r/%r", title, next_title)
+            return
+
+        async def _bpm(t: str, a: str) -> int | None:
+            try:
+                info = await song_info(
+                    self.brain.url, self.brain.model, t, a, self.settings.bpm_api_url,
+                )
+                return info.bpm
+            except Exception:
+                return None
+
+        current_bpm = await _bpm(title, artist)
+        next_bpm = await _bpm(next_title, next_artist)
+        if not current_bpm or not next_bpm:
+            LOGGER.info(
+                "match_tempo: BPM unknown current=%s next=%s; no change",
+                current_bpm, next_bpm,
+            )
+            return
+        rate = max(0.85, min(1.2, next_bpm / current_bpm))
+        await self._set_tempo({"rate": rate, "preserve_pitch": True})
 
     async def _mix_two(self, payload: dict) -> None:
         audio_a = payload.get("audio_a") or payload.get("song_a_file") or ""
@@ -722,6 +792,22 @@ class DJOrchestrator:
         if self.dry_run:
             LOGGER.info("[DRY RUN] %s script: %s", event_type, script)
             return
+
+        # Freshness: don't speak a stale line if the song already changed,
+        # and don't let a backlog delay a new track.
+        if event_type in {"intro", "taste", "skip", "pause", "resume", "outro"}:
+            current = self.bridge.current_track
+            scheduled = (event.title.strip().casefold(), event.artist.strip().casefold())
+            actual = (
+                (current[0] or "").strip().casefold(),
+                (current[1] or "").strip().casefold(),
+            )
+            if scheduled[0] and actual[0] and scheduled != actual:
+                LOGGER.info(
+                    "Dropping stale %s; track already changed to %s — %s",
+                    event_type, current[0], current[1],
+                )
+                return
 
         LOGGER.info("DJ Ruby says (%s): %s", event_type, script)
         self._record_last_line(event_type.upper(), script)

@@ -73,6 +73,7 @@ class BrowserBridge:
         self._up_next: UpNext | None = None
         self._consumed_next_key: tuple[str, str] | None = None
         self._lock = asyncio.Lock()
+        self._ws_clients: set[web.WebSocketResponse] = set()
         self.enabled = True
         self.control_state: dict = {}
         self.last_line: str = ""
@@ -138,6 +139,16 @@ class BrowserBridge:
 
     async def _handle_options(self, _request: web.Request) -> web.Response:
         return web.Response(status=204, headers=_CORS_HEADERS)
+
+    async def send_to_browser(self, message: dict) -> int:
+        sent = 0
+        for client in list(self._ws_clients):
+            try:
+                await client.send_json(message)
+                sent += 1
+            except Exception:
+                self._ws_clients.discard(client)
+        return sent
 
     async def _handle_status(self, _request: web.Request) -> web.Response:
         telemetry = await self.get_playback_state()
@@ -317,6 +328,7 @@ class BrowserBridge:
         await websocket.prepare(request)
         peer = request.remote
         LOGGER.info("Browser bridge WebSocket connected from %s", peer)
+        self._ws_clients.add(websocket)
         try:
             async for message in websocket:
                 if message.type == WSMsgType.TEXT:
@@ -336,6 +348,7 @@ class BrowserBridge:
         except Exception as exc:
             LOGGER.debug("Browser bridge WebSocket client disconnected: %s", exc)
         finally:
+            self._ws_clients.discard(websocket)
             LOGGER.info("Browser bridge WebSocket disconnected: %s", peer)
         return websocket
 
