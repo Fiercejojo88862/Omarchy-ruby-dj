@@ -189,6 +189,39 @@ class _BrainError(RuntimeError):
     pass
 
 
+MAX_WORDS = 60
+
+_ABBREVIATIONS = {
+    "mr", "mrs", "ms", "mx", "dr", "st", "jr", "sr", "prof",
+    "rev", "gen", "col", "lt", "sgt", "vs", "etc", "no", "mt",
+    "ave", "rd", "ln", "ct", "pl", "a", "b", "c", "d", "e",
+}
+
+
+def _ends_with_abbreviation(text: str) -> bool:
+    if not text.endswith("."):
+        return False
+    # Last word before the period, stripped of opening punctuation.
+    match = re.search(r"([A-Za-z]+)\.$", text.strip())
+    if not match:
+        return False
+    return match.group(1).lower() in _ABBREVIATIONS
+
+
+def _split_sentences(text: str) -> list[str]:
+    raw = re.split(r"(?<=[.!?])\s+", text)
+    merged: list[str] = []
+    for piece in raw:
+        piece = piece.strip()
+        if not piece:
+            continue
+        if merged and _ends_with_abbreviation(merged[-1]):
+            merged[-1] += " " + piece
+        else:
+            merged.append(piece)
+    return merged
+
+
 class DJBrain:
     def __init__(self, settings: Settings, timeout_seconds: float = 6.0) -> None:
         self.url = settings.ollama_url
@@ -281,38 +314,55 @@ class DJBrain:
             },
         }
         timeout = aiohttp.ClientTimeout(total=self.timeout_seconds)
-        try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(self.url, json=payload) as response:
-                    if response.status != 200:
-                        body = (await response.text())[:300]
-                        body = " ".join(body.split())
-                        raise _BrainError(
-                            f"Ollama HTTP {response.status} from {self.url}: "
-                            f"{body or 'empty response body'}"
-                        )
-                    try:
-                        data = await response.json(content_type=None)
-                    except (json.JSONDecodeError, aiohttp.ContentTypeError) as exc:
-                        raise _BrainError(f"Ollama returned invalid JSON: {exc}") from exc
-        except TimeoutError as exc:
-            raise _BrainError(
-                f"Ollama request timed out after {self.timeout_seconds:g}s"
-            ) from exc
-        except aiohttp.ClientConnectorError as exc:
-            raise _BrainError(f"cannot connect to Ollama at {self.url}: {exc}") from exc
-        except aiohttp.ClientError as exc:
-            raise _BrainError(f"Ollama client error: {type(exc).__name__}: {exc}") from exc
 
-        if not isinstance(data, dict):
-            raise _BrainError("Ollama response was not a JSON object")
-        value = data.get("response")
-        if not isinstance(value, str) or not value.strip():
-            error = data.get("error")
-            if isinstance(error, str) and error.strip():
-                raise _BrainError(f"Ollama error: {error.strip()}")
-            raise _BrainError("Ollama response contained no text")
-        return value
+        for attempt in range(2):
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.post(self.url, json=payload) as response:
+                        if response.status != 200:
+                            body = (await response.text())[:300]
+                            body = " ".join(body.split())
+                            raise _BrainError(
+                                f"Ollama HTTP {response.status} from {self.url}: "
+                                f"{body or 'empty response body'}"
+                            )
+                        try:
+                            data = await response.json(content_type=None)
+                        except (json.JSONDecodeError, aiohttp.ContentTypeError) as exc:
+                            raise _BrainError(f"Ollama returned invalid JSON: {exc}") from exc
+            except TimeoutError as exc:
+                raise _BrainError(
+                    f"Ollama request timed out after {self.timeout_seconds:g}s"
+                ) from exc
+            except aiohttp.ClientConnectorError as exc:
+                raise _BrainError(f"cannot connect to Ollama at {self.url}: {exc}") from exc
+            except aiohttp.ClientError as exc:
+                raise _BrainError(f"Ollama client error: {type(exc).__name__}: {exc}") from exc
+
+            if not isinstance(data, dict):
+                raise _BrainError("Ollama response was not a JSON object")
+            value = data.get("response")
+            if not isinstance(value, str) or not value.strip():
+                error = data.get("error")
+                if isinstance(error, str) and error.strip():
+                    raise _BrainError(f"Ollama error: {error.strip()}")
+                raise _BrainError("Ollama response contained no text")
+
+            hit_limit = data.get("done_reason") == "length"
+            if hit_limit and attempt == 0:
+                # Retry once, asking for a shorter complete sentence instead of
+                # letting `_clean` add a period to a half-finished thought.
+                payload["options"]["num_predict"] = 240
+                payload["prompt"] = (
+                    prompt
+                    + "\nKeep it shorter (under 45 words); finish the sentence completely."
+                )
+                continue
+            if hit_limit:
+                raise _BrainError("Ollama output hit token limit; using fallback")
+            return value
+
+        raise _BrainError("Ollama request failed")
 
     @staticmethod
     def _build_prompt(
@@ -488,11 +538,7 @@ class DJBrain:
         if not text:
             return ""
 
-        sentences = [
-            sentence.strip()
-            for sentence in re.split(r"(?<=[.!?])\s+", text)
-            if sentence.strip()
-        ]
+        sentences = _split_sentences(text)
         if not sentences:
             return ""
 
@@ -501,12 +547,15 @@ class DJBrain:
         for sentence in sentences[:2]:
             words = sentence.split()
             count = len(words)
-            if not kept and count > 30:
-                # Truncate a runaway sentence instead of discarding everything.
-                kept.append(" ".join(words[:30]))
-                word_count = 30
+            if not kept and count > MAX_WORDS:
+                # Runaway output: keep a clean prefix, don't chop mid-thought
+                # unless there's no earlier safe boundary. Prefer whole speech.
+                kept.append(sentence)
                 break
-            if word_count + count > 30:
+            if word_count + count > MAX_WORDS:
+                if kept:
+                    break
+                kept.append(sentence)
                 break
             kept.append(sentence)
             word_count += count
