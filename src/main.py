@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import re
 import signal
 import sys
 import json
@@ -35,6 +36,16 @@ _MOOD_FX_DENSITY = {
     "late_night": 0.35,
 }
 
+
+
+def _suggestion_track_key(artist: str, title: str) -> str:
+    try:
+        from .listening import track_key
+        return track_key(artist, title).casefold()
+    except Exception:
+        a = re.sub(r"\s+", " ", (artist or "").strip().lower())
+        t = re.sub(r"\s+", " ", (title or "").strip().lower())
+        return f"{a} — {t}".casefold()
 
 
 def _pick_callback(context: str = "signoff") -> str:
@@ -94,6 +105,8 @@ class DJOrchestrator:
         self.dry_run = dry_run
         self.auto_fx = True
         self.auto_tempo_match = True
+        self.suggestion_mode = bool(getattr(settings, "suggestion_mode", False))
+        self._pending_suggestion: dict | None = None
         self.mood = "happy"          # synced from Ruby affect engine
         self.mood_fx_density: float | None = None
         from .yt_playback import YtPlayback
@@ -212,6 +225,7 @@ class DJOrchestrator:
                     "lightness",
                     "roast_intensity",
                     "affection",
+                    "suggestion_mode",
                     "outro_seconds",
                     "taste_cooldown_seconds",
                     "automix_tail_seconds",
@@ -415,6 +429,8 @@ class DJOrchestrator:
                 self._cancel_mix()
             elif action in {"dual_dj", "co_host", "cohost", "dual", "guest_dj"}:
                 await self.dual_dj_break()
+            elif action in {"suggest", "suggestion", "suggest_song", "suggest_blend", "recommend", "suggest_next"}:
+                await self.suggest_next()
             elif action in {"reroll_stinger", "skip_stinger"}:
                 self.audio.reroll_stinger()
         except Exception:
@@ -489,6 +505,107 @@ class DJOrchestrator:
         from .guess_intro import streak
         st = streak(self.settings.state_dir / "listening.db")
         return {"active": bool(self._guess_intro.get("active")), **st}
+
+    async def suggest_next(self) -> None:
+        """Suggest a blendable song; check what actually plays next."""
+        from .suggestion import suggest_companion, history_blend, suggestion_intro
+
+        current = self.bridge.current_track or ("", "")
+        title = (current[0] or "").strip()
+        artist = (current[1] or "").strip()
+        if not title:
+            await self.audio.broadcast_announcement(
+                "Nothing is playing, so I can't match it."
+            )
+            return
+
+        info = await suggest_companion(
+            self.brain, title, artist, user_name=self.settings.user_name
+        )
+        if info is None:
+            info = history_blend(
+                self.settings.state_dir / "listening.db", title, artist
+            )
+        if not info:
+            await self.audio.broadcast_announcement(
+                "I don't have a confident match right now; ask me again in a moment."
+            )
+            return
+
+        suggested_title = (info.get("title") or "").strip()
+        suggested_artist = (info.get("artist") or "").strip()
+        reason = (info.get("reason") or "").strip()
+        if not suggested_title:
+            return
+
+        intro = suggestion_intro(suggested_title, suggested_artist, reason)
+        self._pending_suggestion = {
+            "title": suggested_title,
+            "artist": suggested_artist,
+            "reason": reason,
+            "base_title": title,
+            "base_artist": artist,
+            "base_key": _suggestion_track_key(artist, title),
+            "created": time.monotonic(),
+        }
+        self._record_last_line("SUGGESTION", intro)
+        try:
+            from .song_info import apply_pronunciation
+            spoken = apply_pronunciation(
+                intro, title, artist, suggested_title, suggested_artist
+            )
+        except Exception:
+            spoken = intro
+        await self.audio.broadcast_announcement(spoken, display_text=intro)
+
+    def _pop_pending_suggestion(self, event: MprisEvent) -> dict | None:
+        pending = self._pending_suggestion
+        if not pending:
+            return None
+        incoming_key = _suggestion_track_key(
+            (event.artist or "").strip(), (event.title or "").strip()
+        )
+        base_key = pending.get("base_key", "")
+        if base_key and incoming_key == base_key:
+            return None  # same track re-firing; don't consume
+        # Stale suggestions expire after 15 minutes.
+        if time.monotonic() - float(pending.get("created", 0.0)) > 900:
+            self._pending_suggestion = None
+            return None
+        self._pending_suggestion = None
+        return pending
+
+    async def _suggestion_verdict(
+        self, event: MprisEvent, pending: dict
+    ) -> None:
+        from .song_info import apply_pronunciation
+        from .suggestion import song_match, verdict_line
+
+        suggested_title = (pending.get("title") or "").strip()
+        suggested_artist = (pending.get("artist") or "").strip()
+        if not suggested_title:
+            return
+        incoming_title = (event.title or "").strip()
+        incoming_artist = (event.artist or "").strip()
+        matched = song_match(
+            incoming_title, incoming_artist, suggested_title, suggested_artist
+        )
+        self._suggestion_pick = int(getattr(self, "_suggestion_pick", 0)) + 1
+        line = verdict_line(
+            matched=matched,
+            suggested_title=suggested_title,
+            suggested_artist=suggested_artist,
+            roast_intensity=self.settings.roast_intensity,
+            pick=self._suggestion_pick - 1,
+        )
+        self._record_last_line(
+            "SUGGESTION_OK" if matched else "SUGGESTION_MISS", line
+        )
+        spoken = apply_pronunciation(
+            line,
+            suggested_title, suggested_artist, incoming_title, incoming_artist,
+        )
+        await self.audio.broadcast_announcement(spoken, display_text=line)
 
     async def dedication(self, payload: dict | None = None) -> None:
         """Feature 17 — scheduled future-self on-air dedication."""
@@ -678,7 +795,7 @@ class DJOrchestrator:
     _PERSIST_KEYS = (
         "automix", "auto_fx", "auto_tempo_match", "taste", "notifications", "announce_every_n_tracks",
         "vulgarity", "lightness", "roast_intensity", "affection",
-        "outro_seconds", "taste_cooldown_seconds",
+        "suggestion_mode", "outro_seconds", "taste_cooldown_seconds",
         "automix_tail_seconds", "automix_overlap_seconds", "automix_level_percent",
         "automix_lowpass_hz", "duck_volume_percent", "dj_voice_gain",
         "stinger_mode", "stinger_every_n", "station_name", "user_name",
@@ -748,6 +865,8 @@ class DJOrchestrator:
             level = changes["affection"].strip().lower()
             if level in {"none", "friendly", "warm", "loving"}:
                 settings = replace(settings, affection=level)
+        if "suggestion_mode" in changes and isinstance(changes["suggestion_mode"], bool):
+            self.suggestion_mode = changes["suggestion_mode"]
 
         for skey in ("stinger_mode", "station_name", "user_name", "persona", "output_sink", "easyeffects_transition_preset"):
             if skey in changes and isinstance(changes[skey], str):
@@ -819,6 +938,7 @@ class DJOrchestrator:
             "lightness": self.settings.lightness,
             "roast_intensity": self.settings.roast_intensity,
             "affection": self.settings.affection,
+            "suggestion_mode": self.suggestion_mode,
             "outro_seconds": self.settings.outro_trigger_seconds,
             "taste_cooldown_seconds": self.settings.taste_cooldown_seconds,
             "automix_tail_seconds": self.settings.automix_tail_seconds,
@@ -1026,6 +1146,13 @@ class DJOrchestrator:
             self.bridge.current_track = (event.title, event.artist)
             self._bridge_source = event.source or ""
 
+            suggestion_pending = self._pop_pending_suggestion(event)
+            if suggestion_pending:
+                try:
+                    await self._suggestion_verdict(event, suggestion_pending)
+                except Exception:
+                    LOGGER.exception("Suggestion verdict failed")
+
             track_key = (event.title.strip().casefold(), event.artist.strip().casefold())
             if self.auto_fx and not self.announcement_due and self.previous_track != (event.title, event.artist):
                 await self._play_auto_fx(["rewind", "needle_drop", "scratch"], volume=0.55)
@@ -1084,6 +1211,16 @@ class DJOrchestrator:
                     "Announcement due after track %d; waiting for the outro",
                     self.track_count,
                 )
+            if (
+                self.suggestion_mode
+                and not suggestion_pending
+                and self._pending_suggestion is None
+                and (event.title or "").strip()
+            ):
+                try:
+                    await self.suggest_next()
+                except Exception:
+                    LOGGER.exception("Automatic suggestion failed")
             self.previous_track = (event.title, event.artist)
 
         elif event.event_type is EventType.TRACK_OUTRO:

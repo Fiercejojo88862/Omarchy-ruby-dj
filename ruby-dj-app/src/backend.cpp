@@ -68,6 +68,7 @@ void Backend::applyStatus(const QJsonObject &s)
     m_autoTempoMatch = s.value(QStringLiteral("auto_tempo_match")).toBool(m_autoTempoMatch);
     m_taste = s.value(QStringLiteral("taste")).toBool(m_taste);
     m_notifications = s.value(QStringLiteral("notifications")).toBool(m_notifications);
+    m_suggestionMode = s.value(QStringLiteral("suggestion_mode")).toBool(m_suggestionMode);
     m_announceEvery = s.value(QStringLiteral("announce_every_n_tracks")).toInt(m_announceEvery);
     m_vulgarity = s.value(QStringLiteral("vulgarity")).toInt(m_vulgarity);
     m_lightness = s.value(QStringLiteral("lightness")).toInt(m_lightness);
@@ -154,6 +155,15 @@ void Backend::setNotifications(bool on)
     emit stateChanged();
     postControl(QJsonObject{{QStringLiteral("notifications"), on}});
 }
+
+void Backend::setSuggestionMode(bool on)
+{
+    m_suggestionMode = on;
+    emit stateChanged();
+    postControl(QJsonObject{{QStringLiteral("suggestion_mode"), on}});
+}
+
+void Backend::suggestBlend() { performAction(QStringLiteral("suggest_blend")); }
 
 void Backend::setAnnounceEvery(int n)
 {

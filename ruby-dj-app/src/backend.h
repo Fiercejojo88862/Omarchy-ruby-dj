@@ -21,6 +21,7 @@ class Backend : public QObject
     Q_PROPERTY(bool autoTempoMatch READ autoTempoMatch NOTIFY stateChanged)
     Q_PROPERTY(bool taste READ taste NOTIFY stateChanged)
     Q_PROPERTY(bool notifications READ notifications NOTIFY stateChanged)
+    Q_PROPERTY(bool suggestionMode READ suggestionMode NOTIFY stateChanged)
     Q_PROPERTY(int announceEvery READ announceEvery NOTIFY stateChanged)
     Q_PROPERTY(int vulgarity READ vulgarity NOTIFY stateChanged)
     Q_PROPERTY(int lightness READ lightness NOTIFY stateChanged)
@@ -72,6 +73,7 @@ public:
     bool autoTempoMatch() const { return m_autoTempoMatch; }
     bool taste() const { return m_taste; }
     bool notifications() const { return m_notifications; }
+    bool suggestionMode() const { return m_suggestionMode; }
     int announceEvery() const { return m_announceEvery; }
     int vulgarity() const { return m_vulgarity; }
     int lightness() const { return m_lightness; }
@@ -120,6 +122,8 @@ public:
     Q_INVOKABLE void setAutoTempoMatch(bool on);
     Q_INVOKABLE void setTaste(bool on);
     Q_INVOKABLE void setNotifications(bool on);
+    Q_INVOKABLE void setSuggestionMode(bool on);
+    Q_INVOKABLE void suggestBlend();
     Q_INVOKABLE void setAnnounceEvery(int n);
     Q_INVOKABLE void setVulgarity(int n);
     Q_INVOKABLE void setLightness(int n);
@@ -177,6 +181,7 @@ private:
     bool m_autoTempoMatch = true;
     bool m_taste = true;
     bool m_notifications = true;
+    bool m_suggestionMode = false;
     int m_announceEvery = 2;
     int m_vulgarity = 25;
     int m_lightness = 70;

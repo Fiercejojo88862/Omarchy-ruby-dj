@@ -236,6 +236,7 @@ ApplicationWindow {
                 Layout.fillWidth: true; spacing: 6
                 DjButton { text: qsTr("Speak Now"); Layout.fillWidth: true; enabled: backend.online; onClicked: backend.speakNow() }
                 DjButton { text: qsTr("Roast Track"); Layout.fillWidth: true; accent: "#ffd166"; sparkle: "#e0115f"; enabled: backend.online; onClicked: backend.roastTrack() }
+                DjButton { text: qsTr("Suggest Blend"); Layout.fillWidth: true; accent: "#0ea5a4"; sparkle: "#ffd166"; enabled: backend.online; onClicked: backend.suggestBlend() }
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 6
@@ -257,6 +258,7 @@ ApplicationWindow {
             // Feature toggles
             Switch { text: qsTr("Automix (blend end of song) 🎧"); checked: backend.automix; onToggled: backend.setAutomix(checked); enabled: backend.online }
             Switch { text: qsTr("Taste judgments"); checked: backend.taste; onToggled: backend.setTaste(checked); enabled: backend.online }
+            Switch { text: qsTr("Suggestion scorekeeper"); checked: backend.suggestionMode; onToggled: backend.setSuggestionMode(checked); enabled: backend.online }
             Switch { text: qsTr("Desktop notifications"); checked: backend.notifications; onToggled: backend.setNotifications(checked); enabled: backend.online }
 
             RowLayout {

@@ -272,6 +272,13 @@ class _BrainError(RuntimeError):
     pass
 
 
+SUGGESTION_SYSTEM_PROMPT = """\
+You are DJ Ruby's music expert. Recommend one real song that blends well.
+Answer ONLY with compact JSON. No markdown, no extra keys, no invented songs.
+Format: {"title": "...", "artist": "...", "reason": "one short sentence"}
+Names must be exactly as written, never phoneticized."""
+
+
 MAX_WORDS = 60
 
 _ABBREVIATIONS = {
@@ -388,6 +395,32 @@ class DJBrain:
             station_name=station_name,
             roast_intensity=roast_intensity,
         )
+
+    async def _request_suggestion(self, prompt: str) -> str:
+        """Single Ollama request with a JSON-only system prompt."""
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "prompt": prompt,
+            "system": SUGGESTION_SYSTEM_PROMPT,
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0.5, "num_predict": 150},
+        }
+        timeout = aiohttp.ClientTimeout(total=self.timeout_seconds)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(self.url, json=payload) as response:
+                if response.status != 200:
+                    raise _BrainError(f"Ollama HTTP {response.status}")
+                try:
+                    data = await response.json(content_type=None)
+                except (json.JSONDecodeError, aiohttp.ContentTypeError) as exc:
+                    raise _BrainError(f"Ollama returned invalid JSON: {exc}") from exc
+        if not isinstance(data, dict):
+            raise _BrainError("Ollama response was not a JSON object")
+        value = data.get("response")
+        if not isinstance(value, str) or not value.strip():
+            raise _BrainError("Ollama response contained no text")
+        return value
 
     async def _request(self, prompt: str) -> str:
         payload: dict[str, Any] = {

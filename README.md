@@ -80,6 +80,29 @@ The `enabled` flag in `/status` and `/health` matches the bar icon.
   `NOTIFICATIONS_ENABLED=false` to silence; failures never break audio). The
   sign-off easter egg posts `DJ Ruby signs off`.
 
+## Suggestion scorekeeper
+
+**Suggestion mode** (`DJ_SUGGESTION_MODE`, default off; app switch
+"Suggestion scorekeeper"; one-shot button **Suggest Blend**; action
+`suggest_blend`):
+
+- DJ Ruby picks **one specific real song that blends well** with the current
+  track and says why. It never claims invented facts, never respells names,
+  never suggests what is already playing. Writing uses the local Ollama
+  model; when it can't give a confident pick, she falls back to a song from
+  *your own listening history*; if there's nothing, she says so.
+- On the **next song change** she checks what actually started. Song matching
+  is loose on accents/punctuation, accepts extra credit ("feat.", extra
+  artists), and rejects re-fires of the current track; pending suggestions
+  expire after 15 minutes.
+- **If you play what she picked:** she praises you. **If you don't:** she
+  takes the opposite — a tease/sarcastic roast of the miss, sharper when
+  **Roast intensity** is up. She never blames or insults *you*; the target
+  is only whether her suggestion was heeded.
+- With suggestion mode on, a new suggestion is made for the next track after
+  each track change (and her verdict on the previous suggestion comes first).
+- Live controls `suggestion_mode`; snapshot echo `suggestion_mode`.
+
 ## Automix
 
 `AUTOMIX_ENABLED=true` (default). At the end of every track she records the

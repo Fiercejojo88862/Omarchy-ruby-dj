@@ -99,6 +99,7 @@ class Settings:
     lightness: int
     roast_intensity: int
     affection: str
+    suggestion_mode: bool
     bpm_api_url: str
     dj_voice_gain: float
     stinger_mode: str
@@ -187,6 +188,7 @@ def load_settings() -> Settings:
         affection=_choice_env(
             "DJ_AFFECTION", "loving", {"none", "friendly", "warm", "loving"}
         ),
+        suggestion_mode=_bool_env("DJ_SUGGESTION_MODE", False),
         bpm_api_url=_optional_env("BPM_API_URL"),
         dj_voice_gain=_float_env("DJ_VOICE_GAIN", 1.0, 0.0),
         stinger_mode=_optional_env("STINGER_MODE") or "every",
