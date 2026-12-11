@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -357,6 +358,32 @@ void Backend::amAutofade()
                      {QStringLiteral("silence_trim"), true},
                      {QStringLiteral("tempo_match"), true},
                      {QStringLiteral("equal_power"), true}};
+    postControl(body);
+    QTimer::singleShot(2000, this, &Backend::refresh);
+}
+
+void Backend::amAutofadeFx()
+{
+    QJsonArray sources;
+    if (!m_mixFileA.isEmpty()) { sources.append(m_mixFileA); }
+    if (!m_mixFileB.isEmpty()) { sources.append(m_mixFileB); }
+    QJsonArray transitions{
+        QStringLiteral("equal_power"), QStringLiteral("warm"),
+        QStringLiteral("quick"), QStringLiteral("slow"),
+        QStringLiteral("dream"), QStringLiteral("smooth")};
+    QJsonArray effects{
+        QStringLiteral("warm"), QStringLiteral("bass_boost"),
+        QStringLiteral("echo"), QStringLiteral("vocal_boost"),
+        QStringLiteral("clarity"), QStringLiteral("wide")};
+    QJsonObject body{{QStringLiteral("action"), QStringLiteral("josephs_am_autofade")},
+                     {QStringLiteral("sources"), sources},
+                     {QStringLiteral("silence_trim"), true},
+                     {QStringLiteral("tempo_match"), true},
+                     {QStringLiteral("transition_style"), QStringLiteral("mixed")},
+                     {QStringLiteral("transitions"), transitions},
+                     {QStringLiteral("effects"), effects},
+                     {QStringLiteral("effect_mode"), QStringLiteral("rotate")},
+                     {QStringLiteral("output"), QDir::homePath() + QStringLiteral("/Music/DJ Ruby/Autofade/josephs_am_autofade_fx.m4a")}};
     postControl(body);
     QTimer::singleShot(2000, this, &Backend::refresh);
 }

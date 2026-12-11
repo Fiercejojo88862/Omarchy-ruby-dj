@@ -117,6 +117,24 @@ The `enabled` flag in `/status` and `/health` matches the bar icon.
 overlay can't). Render a complete seamlessly blended output from **local or
 licensed audio**; nothing is invented; **Apple Music DRM can't be rendered**.
 
+**Multiple transitions + effects**
+- `TRANSITION_STYLES` per boundary: `equal_power`, `linear`, `smooth`,
+  `quick`, `slow`, `warm`, `sharp`, `dream`, `cutfade`, `fadeback`;
+  `transition_style="mixed"` rotates; explicit `transitions=[...]` cycles
+  your chosen list; per-boundary `overlap_scale`; invalid styles fall back to
+  `equal_power`. `equal_power=false` + no explicit styles selects `linear`.
+- `TRACK_EFFECTS` per song: `warm`, `bright`, `bass_boost`, `vocal_boost`,
+  `clarity`, `lofi`, `echo`, `reverb`, `chorus`, `flanger`, `vibrato`,
+  `tremolo`, `phaser`, `wide`, `nightcore`, `slowed`; `effects=[...]`;
+  `effect_mode`: `rotate`, `round_robin`, `all`, `per_song`, `random`,
+  `none`; `effect_mode="all"` chains every chosen effect per track.
+- **App `Josephs AM Autofade FX`:** renders Mix A + Mix B with
+  `transitions` = equal_power/warm/quick/slow/dream/smooth,
+  `effects` = warm/bass_boost/echo/vocal_boost/clarity/wide, `effect_mode`
+  = rotate, output `~/Music/DJ Ruby/Autofade/josephs_am_autofade_fx.m4a`.
+- App `Josephs AM Autofade` remains plain equal-power. CLI adds
+  `--transitions`, `--transition-style`, `--effects`, `--effect-mode`.
+
 - **CLI:** `python -m src.josephs_am_autofade a.m4a b.m4a c.m4a out.m4a`
   (`--overlap`, `--no-silence-trim`, `--no-tempo-match`; output `.m4a`/`.mp3`;
   unreadable + unsupported + empty files are **skipped with reasons**, never
@@ -125,7 +143,8 @@ licensed audio**; nothing is invented; **Apple Music DRM can't be rendered**.
 - **DJ app button `Josephs AM Autofade`:** renders `Mix A` + `Mix B` local
   files (accepts any mix of `AUDIO_EXTENSIONS`); control action
   `josephs_am_autofade` with `sources`, `output`, `overlap_seconds`,
-  `silence_trim`, `tempo_match`, `equal_power`, `adaptive_overlap`.
+  `silence_trim`, `tempo_match`, `equal_power`, `adaptive_overlap`,
+  `transition_style`, `transitions`, `effects`, `effect_mode`.
 - **What it adds over live Automix:**
   - per-track **leading + trailing silence trim** + live `automix_silence_trim`;
   - **true full-song equal-power crossfades** at boundaries

@@ -145,6 +145,7 @@ public:
     Q_INVOKABLE void mixTwo();
     Q_INVOKABLE void remix();
     Q_INVOKABLE void amAutofade();
+    Q_INVOKABLE void amAutofadeFx();
     Q_INVOKABLE void setMixSongA(const QString &v);
     Q_INVOKABLE void setMixSongB(const QString &v);
     Q_INVOKABLE void setMixFileA(const QString &v);

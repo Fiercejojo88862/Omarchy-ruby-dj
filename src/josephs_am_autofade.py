@@ -40,6 +40,93 @@ FFPROBE = shutil.which("ffprobe") or "ffprobe"
 
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".aiff", ".aif", ".wma"}
 
+# FFmpeg acrossfade curve pairs + pacing per boundary. Mixed rotates styles.
+TRANSITION_STYLES: dict[str, dict[str, object]] = {
+    "equal_power": {"c1": "qsin", "c2": "iqsin", "overlap_scale": 1.0},
+    "linear": {"c1": "tri", "c2": "tri", "overlap_scale": 1.0},
+    "smooth": {"c1": "hsin", "c2": "ihsin", "overlap_scale": 1.2},
+    "quick": {"c1": "qsin", "c2": "iqsin", "overlap_scale": 0.45},
+    "slow": {"c1": "hsin", "c2": "ihsin", "overlap_scale": 1.8},
+    "warm": {"c1": "qua", "c2": "cbr", "overlap_scale": 1.15},
+    "sharp": {"c1": "tri", "c2": "tri", "overlap_scale": 0.35},
+    "dream": {"c1": "esin", "c2": "iqsin", "overlap_scale": 1.5},
+    "cutfade": {"c1": "nofade", "c2": "iqsin", "overlap_scale": 0.5},
+    "fadeback": {"c1": "qsin", "c2": "nofade", "overlap_scale": 0.5},
+}
+
+TRACK_EFFECTS: dict[str, str] = {
+    "bass_boost": "equalizer=f=60:width_type=o:width=2:g=5,equalizer=f=120:width_type=o:width=2:g=3",
+    "warm": "bass=g=4,treble=g=-1",
+    "bright": "treble=g=4,equalizer=f=3000:width_type=o:width=1:g=3",
+    "vocal_boost": "equalizer=f=1800:width_type=o:width=1:g=4,equalizer=f=3200:width_type=o:width=1:g=3",
+    "clarity": "highpass=f=80,equalizer=f=3000:width_type=o:width=1:g=4",
+    "lofi": "highpass=f=180,lowpass=f=3200,volume=1.15",
+    "echo": "aecho=0.8:0.9:350:0.28",
+    "reverb": "aecho=0.8:0.88:60|120|240:0.35|0.25|0.15",
+    "chorus": "chorus=0.6:0.9:50|60:0.4|0.32:0.25|0.4:2|1.3",
+    "flanger": "flanger=delay=3:depth=2:regen=5:width=20:speed=0.5",
+    "vibrato": "vibrato=f=4.5:d=0.35",
+    "tremolo": "tremolo=f=4:d=0.35",
+    "phaser": "aphaser=in_gain=0.5:out_gain=0.8:delay=3:decay=0.4:speed=0.5",
+    "nightcore": "atempo=0.9,asetrate=52800,aresample=48000",
+    "slowed": "atempo=0.94,asetrate=45120,aresample=48000",
+    "wide": "stereowiden=delay=12:feedback=0.3:crossfeed=0.3:drymix=0.8",
+}
+
+
+def _valid_choice(name: object, choices: set[str] | dict[str, object], default: str) -> str:
+    key = str(name or "").strip().lower().replace("-", "_")
+    return key if key in choices else default
+
+
+def _style_for(index: int, transition_style: str, transitions: list[str] | None = None) -> dict[str, object]:
+    requested = str(transition_style or "equal_power").strip().lower().replace("-", "_")
+    explicit = [t for t in (transitions or []) if str(t).strip()]
+    if explicit:
+        pool = [
+            _valid_choice(t, TRANSITION_STYLES, "equal_power") for t in explicit
+        ]
+        name = pool[(index - 1) % len(pool)]
+    elif requested in {"mixed", "mix", "rotate", "multiple", "all"}:
+        name = list(TRANSITION_STYLES)[(index - 1) % len(TRANSITION_STYLES)]
+    else:
+        name = _valid_choice(requested, TRANSITION_STYLES, "equal_power")
+    return TRANSITION_STYLES[name]
+
+
+def _effect_names(effects: list[str] | None, effect_mode: str) -> list[str]:
+    valid = [e for e in (effects or []) if str(e).strip().lower().replace("-", "_") in TRACK_EFFECTS]
+    valid = [str(e).strip().lower().replace("-", "_") for e in valid]
+    if not valid or str(effect_mode or "rotate").strip().lower() == "none":
+        return []
+    return valid
+
+
+def _track_effect_names(effects: list[str], index: int, effect_mode: str) -> list[str]:
+    if not effects:
+        return []
+    mode = str(effect_mode or "rotate").strip().lower()
+    if mode == "all":
+        return list(effects)
+    if mode == "random":
+        # Deterministic variety without randomness at render time.
+        return [effects[(index * 5 + 3) % len(effects)]]
+    if mode == "per_song":
+        return [effects[min(index, len(effects) - 1)]]
+    if mode == "none":
+        return []
+    return [effects[index % len(effects)]]
+
+
+def _track_effect_filter(effects: list[str], index: int, effect_mode: str, source_count: int) -> str:
+    names = _track_effect_names(effects, index, effect_mode)
+    filters = [TRACK_EFFECTS[n] for n in names if n in TRACK_EFFECTS]
+    return ",".join(filters)
+
+
+def _transition_help() -> str:
+    return ", ".join(sorted(TRANSITION_STYLES)) + ", mixed"
+
 
 @dataclass
 class AmAutofadeOptions:
@@ -48,6 +135,10 @@ class AmAutofadeOptions:
     tempo_match: bool = True
     equal_power: bool = True
     adaptive_overlap: bool = True
+    transition_style: str = "equal_power"   # equal_power | linear | smooth | quick | slow | warm | sharp | dream | cutfade | fadeback | mixed
+    transitions: list[str] = field(default_factory=list)
+    effects: list[str] = field(default_factory=list)   # per-track FX; see TRACK_EFFECTS
+    effect_mode: str = "rotate"    # rotate | all | per_song | random | none
     silence_threshold_db: int = -45
     silence_duration: float = 0.15
     tempo_min_rate: float = 0.75
@@ -65,6 +156,8 @@ class RenderReport:
     target_bpm: int | None = None
     silence_trim: bool = True
     tempo_match: bool = True
+    transitions_used: list[str] = field(default_factory=list)
+    effects_used: list[str] = field(default_factory=list)
 
 
 async def _run(cmd: list[str], timeout: float = 300.0) -> tuple[int, str]:
@@ -166,12 +259,27 @@ async def render_josephs_am_autofade(
     rendered_paths: list[Path] = []
     trimmed: list[Path] = []
 
-    # Pass 1: convert + per-track silence trim + BPM detection.
+    effect_names = _effect_names(opts.effects, opts.effect_mode)
+
+    # Pass 1: convert + per-track silence trim + BPM detection + per-song FX.
     for i, src in enumerate(source_paths):
         wav = tmp / f"track_{i:03d}.wav"
+        rendered_index = len(trimmed)
+        silence = _silence_filter(opts, trim_start=True, trim_end=True)
+        fx = _track_effect_filter(effect_names, rendered_index, opts.effect_mode, len(source_paths))
+        if silence == "anull":
+            af = fx or "anull"
+        elif fx:
+            af = silence + "," + fx
+        else:
+            af = silence
+        if fx:
+            report.effects_used.append(",".join(
+                _track_effect_names(effect_names, rendered_index, opts.effect_mode)
+            ))
         cmd = [
             FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
-            "-af", _silence_filter(opts, trim_start=True, trim_end=True),
+            "-af", af,
             "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(wav),
         ]
         code, err = await _run(cmd, timeout=180)
@@ -239,9 +347,25 @@ async def render_josephs_am_autofade(
                 bpm = track_bpms[i - 1]
                 phrase = max(0.5, min(8.0, 16.0 * 60.0 / float(bpm or target_bpm)))
                 overlap = max(overlap * 0.6, phrase)
+            requested_transition = opts.transition_style
+            if not opts.equal_power and not opts.transitions and str(requested_transition or "equal_power") == "equal_power":
+                requested_transition = "linear"
+            style = _style_for(i, str(requested_transition or "equal_power"), opts.transitions)
+            transition_name = next(
+                (name for name, value in TRANSITION_STYLES.items() if value is style),
+                "equal_power",
+            )
+            try:
+                overlap_scale = float(style.get("overlap_scale", 1.0))
+            except (TypeError, ValueError):
+                overlap_scale = 1.0
+            overlap = overlap * max(0.1, min(3.0, overlap_scale))
             overlap = min(overlap, max(0.1, src_dur * 0.4), max(0.1, next_dur * 0.4))
+            overlap = max(0.1, overlap)
             overlaps.append(round(overlap, 3))
-            curve1, curve2 = ("qsin", "iqsin") if opts.equal_power else ("tri", "tri")
+            report.transitions_used.append(transition_name)
+            curve1 = str(style.get("c1", "qsin"))
+            curve2 = str(style.get("c2", "iqsin"))
             nxt = f"[{i}:a]"
             out_label = f"[a{i}]" if i < len(rendered_paths) - 1 else "[out]"
             segments.append(
@@ -289,12 +413,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--overlap", type=float, default=5.0)
     parser.add_argument("--no-silence-trim", action="store_true")
     parser.add_argument("--no-tempo-match", action="store_true")
+    parser.add_argument("--transitions", help="comma list: " + _transition_help())
+    parser.add_argument("--transition-style", default="equal_power", help="one style or mixed; see --transitions list")
+    parser.add_argument("--effects", help="comma per-track FX; known: " + ", ".join(sorted(TRACK_EFFECTS)))
+    parser.add_argument("--effect-mode", default="rotate", choices=["rotate","all","per_song","random","none","round_robin"])
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     opts = AmAutofadeOptions(
         overlap_seconds=args.overlap,
         silence_trim=not args.no_silence_trim,
         tempo_match=not args.no_tempo_match,
+        transition_style=args.transition_style,
+        transitions=[t.strip() for t in (args.transitions or "").split(",") if t.strip()],
+        effects=[e.strip() for e in (args.effects or "").split(",") if e.strip()],
+        effect_mode=args.effect_mode,
     )
     sources = args.sources
     output = args.output
@@ -309,6 +441,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"target BPM: {report.target_bpm}")
     print(f"overlaps: {report.overlaps}")
     print(f"bpms: {report.bpms}")
+    print(f"transitions: {report.transitions_used}")
+    print(f"effects: {report.effects_used}")
     if report.skipped:
         print("skipped:")
         for item in report.skipped:

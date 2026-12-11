@@ -38,6 +38,16 @@ _MOOD_FX_DENSITY = {
 
 
 
+def _string_list(value: object) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [v.strip() for v in value.split(",") if v.strip()]
+    if isinstance(value, list):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return [str(value).strip()] if str(value).strip() else []
+
+
 def _suggestion_track_key(artist: str, title: str) -> str:
     try:
         from .listening import track_key
@@ -197,6 +207,10 @@ class DJOrchestrator:
                         tempo_match=payload.get("tempo_match", True) is not False,
                         equal_power=payload.get("equal_power", True) is not False,
                         adaptive_overlap=payload.get("adaptive_overlap", True) is not False,
+                        transition_style=str(payload.get("transition_style") or payload.get("transition") or "equal_power"),
+                        transitions=_string_list(payload.get("transitions") or payload.get("multiple_transitions") or []),
+                        effects=_string_list(payload.get("effects") or payload.get("fx") or payload.get("track_effects") or []),
+                        effect_mode=str(payload.get("effect_mode") or payload.get("fx_mode") or "rotate"),
                     )
                     report = await render_josephs_am_autofade(raw_sources, output, opts)
                     self._record_last_line("JOSEPHS AM AUTOFADE", f"Rendered {report.output}")
