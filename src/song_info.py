@@ -36,6 +36,8 @@ class SongInfo:
     fact: str | None           # short history/fun fact, or None
     bpm: int | None            # tempo, or None when unknown
     source: str                # "ollama" | "raw"
+    title_pronunciation: str = ""   # English respelling for spoken output
+    artist_pronunciation: str = ""  # English respelling for spoken output
 
     @property
     def say_name(self) -> str:
@@ -59,7 +61,84 @@ def _raw(title: str, artist: str) -> SongInfo:
     )
 
 
-_PRONUNCIATION_NOTE = re.compile(r"[\\[\\]()]")
+_PRONUNCIATION_NOTE = re.compile(r"[\[\]()]")
+
+
+# Confident pronunciation overrides; ASCII syllables, CAPITALS mark stress.
+PRONUNCIATION_OVERRIDES: dict[str, str] = {
+    "despacito": "deh-spah-SEE-toh",
+    "besame mucho": "BEH-sah-meh MOO-choh",
+    "el perdon": "ehl per-DOHN",
+    "dakiti": "DAH-kee-tee",
+    "bailando": "by-LAHN-doh",
+    "gasolina": "gah-so-LEE-nah",
+    "vivir mi vida": "vee-VEER mee VEE-dah",
+    "livin la vida loca": "LEE-vin lah VEE-dah LOH-kah",
+    "livin' la vida loca": "LEE-vin lah VEE-dah LOH-kah",
+    "la bicicleta": "lah bee-see-KLEH-tah",
+    "la cucaracha": "lah koo-kah-RAH-chah",
+    "cielito lindo": "see-EH-lee-toh LEEN-doh",
+    "cuando volveras": "KWAHN-doh bohl-VEH-rahs",
+    "shakira": "shah-KEE-rah",
+    "luis fonsi": "loo-EEZ FON-see",
+    "bad bunny": "BAD BUN-ee",
+    "nicky jam": "NICK-ee JAM",
+    "juanes": "HWAH-nes",
+    "ricky martin": "RIK-ee MAR-tin",
+    "marc anthony": "MARK AN-thon-ee",
+    "enrique iglesias": "en-REE-keh ee-GLE-see-ahs",
+    "romeo santos": "ro-MEH-oh SAHN-tos",
+    "juan luis guerra": "HWAHN loo-EEZ GEH-rah",
+    "daddy yankee": "DAD-ee YANG-kee",
+    "don omar": "DON oh-MAR",
+    "carlos vives": "KAR-los VEE-ves",
+    "maluma": "mah-LOO-mah",
+    "ozuna": "oh-ZOO-nah",
+    "karol g": "KA-rol JEE",
+    "rauw alejandro": "ROW al-EH-han-droh",
+}
+
+
+def _ascii_name(value: str) -> str:
+    import unicodedata
+    return "".join(
+        char for char in unicodedata.normalize("NFKD", value)
+        if not unicodedata.combining(char)
+    )
+
+
+def apply_pronunciation(
+    script: str, info: SongInfo, title: str = "", artist: str = "",
+) -> str:
+    """Apply confident title/artist respellings without changing displayed names."""
+    replacements = [
+        (info.title_pronunciation, (
+            title, _ascii_name(title), info.spoken_title,
+            title.replace(" ", ""), _ascii_name(title).replace(" ", ""),
+        )),
+        (info.artist_pronunciation, (
+            artist, _ascii_name(artist), info.spoken_artist,
+            artist.replace(" ", ""), _ascii_name(artist).replace(" ", ""),
+        )),
+    ]
+    spoken = script
+    for replacement, needles in replacements:
+        replacement = replacement.strip()
+        needle_set = {n.strip() for n in needles if n.strip()}
+        # Prefer explicit overrides keyed by original/unaccented names.
+        for original in needles[:2]:
+            override = PRONUNCIATION_OVERRIDES.get(_ascii_name(original).casefold().strip())
+            if override:
+                replacement = override
+                break
+        if not replacement:
+            continue
+        for needle in sorted(needle_set, key=len, reverse=True):
+            spoken = re.sub(
+                r"(?<!\w)" + re.escape(needle) + r"(?!\w)",
+                replacement.replace("\\", "\\\\"), spoken, flags=re.IGNORECASE,
+            )
+    return spoken
 
 
 async def song_info(
@@ -93,11 +172,18 @@ async def _ollama_song_info(
         return None
     system = (
         "You are a music fact assistant. Answer ONLY with compact JSON, no markdown. "
-        "Keys: spoken_title (title as said aloud, cleaned), spoken_artist, "
-        "pronunciation (simple respelling for a TTS reader, or \"\"), "
+        "Keys: spoken_title (original title, cleaned; preserve Spanish/Latin accents, never translate), "
+        "spoken_artist (original artist name, cleaned; preserve accents), "
+        "pronunciation (brief name pronunciation note, or \"\"), "
+        "title_pronunciation (simple ASCII English syllable respelling for a native-English TTS reader, "
+        "with stress shown by CAPITALIZED syllables; especially correct Spanish/Latin names; "
+        "\"\" if uncertain), artist_pronunciation (same format for artist; \"\" if uncertain), "
         "fact (one short, accurate fun fact/history note about THIS song, or null — never invent; "
         "if unsure use null), bpm (integer tempo if you truly know it, else null). "
-        "Do not guess."
+        "Do not invent pronunciation; return \"\" when uncertain. "
+        "Examples: Despacito title_pronunciation=deh-spah-SEE-toh; "
+        "Bésame Mucho title_pronunciation=BEH-sah-meh MOO-choh; "
+        "Shakira artist_pronunciation=shah-KEE-rah."
     )
     prompt = (
         f"Song title: {title}\nArtist: {artist or 'unknown'}\n"
@@ -140,6 +226,8 @@ async def _ollama_song_info(
     spoken_artist = _clean(parsed.get("spoken_artist")) or artist
     pronunciation = _clean(parsed.get("pronunciation") or "")
     pronunciation = _PRONUNCIATION_NOTE.sub("", pronunciation).strip()
+    title_pronunciation = _clean(parsed.get("title_pronunciation") or "")
+    artist_pronunciation = _clean(parsed.get("artist_pronunciation") or "")
     return SongInfo(
         title=title,
         artist=artist,
@@ -149,6 +237,8 @@ async def _ollama_song_info(
         fact=fact,
         bpm=bpm,
         source="ollama",
+        title_pronunciation=title_pronunciation,
+        artist_pronunciation=artist_pronunciation,
     )
 
 

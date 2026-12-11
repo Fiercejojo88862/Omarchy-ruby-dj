@@ -21,7 +21,7 @@ Or run directly: `build/ruby-dj`. Requires `dj-cara.service` running
 ## Builds with the current package
 
 `dj-cara` already ships `ruby-dj-app`; building it needs no new packages. This
-app **does not replace** the Omarchy bar widget `local.ruby-dj`; both talk to
+app **does not replace** the Omarchy bar widget `josephs.ruby-dj`; both talk to
 the same daemon.
 
 ## Agent/CLI
@@ -31,10 +31,3 @@ The app is GUI-only. For scripting use the same HTTP API it uses:
 
 ## Disclaimer
 DISCLAIMER: AI features work offline with a locally pulled Ollama model; only external BPM/trivia/weather need a network; nothing is downloaded automatically.
-
-## Keep updated on `omarchy update`
-- `hooks/ruby-dj-update.hook` (repo) → copy to
-  `~/.config/omarchy/hooks/post-update.d/ruby-dj-update.hook`, `chmod +x`.
-- On `omarchy update` it runs `bin/install-local`, checks the Python daemon,
-  restarts `dj-cara.service`, reloads shell, and `fix-top-bar` only if bar drifted.
-- Requires a local `dj_cara` checkout; **nothing new is downloaded**.

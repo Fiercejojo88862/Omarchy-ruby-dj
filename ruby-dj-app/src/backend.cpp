@@ -239,14 +239,14 @@ void Backend::panicUnDuck() { performAction(QStringLiteral("panic_un_duck")); }
 
 void Backend::setUserName(const QString &name)
 {
-    m_userName = name.trimmed().isEmpty() ? QStringLiteral("User") : name.trimmed();
+    m_userName = name.trimmed().isEmpty() ? QStringLiteral("Joseph") : name.trimmed();
     emit stateChanged();
     postControl(QJsonObject{{QStringLiteral("user_name"), m_userName}});
 }
 
 void Backend::setStationName(const QString &name)
 {
-    m_stationName = name.trimmed().isEmpty() ? QStringLiteral("My Omarchy System") : name.trimmed();
+    m_stationName = name.trimmed().isEmpty() ? QStringLiteral("Silver Star Radio") : name.trimmed();
     emit stateChanged();
     postControl(QJsonObject{{QStringLiteral("station_name"), m_stationName}});
 }
@@ -299,6 +299,13 @@ void Backend::refreshSinks()
         m_effectsPresets = list;
         emit stateChanged();
     });
+}
+
+void Backend::remix()
+{
+    QJsonObject body{{QStringLiteral("action"), QStringLiteral("remix")},
+                     {QStringLiteral("source"), m_mixFileA}};
+    postControl(body);
 }
 
 void Backend::mixTwo()
@@ -365,5 +372,97 @@ void Backend::refreshLevels()
         m_speaking = speaking;
         m_levelsAvailable = available;
         emit levelsChanged();
+    });
+}
+
+void Backend::refreshOnToday()
+{
+    QNetworkRequest req(QUrl(m_baseUrl + QStringLiteral("/on_today")));
+    req.setTransferTimeout(3000);
+    QNetworkReply *reply = m_net->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            m_onTodayStatus = QStringLiteral("On Today unavailable");
+            emit onTodayChanged();
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject()) { return; }
+        const QJsonObject mix = doc.object().value(QStringLiteral("mix")).toObject();
+        const QJsonArray tracks = mix.value(QStringLiteral("tracks")).toArray();
+        QVariantList rows;
+        for (const QJsonValue &v : tracks) {
+            const QJsonObject t = v.toObject();
+            QString title = t.value(QStringLiteral("title")).toString();
+            QString artist = t.value(QStringLiteral("artist")).toString();
+            QString source = t.value(QStringLiteral("source")).toString();
+            QString query = t.value(QStringLiteral("query")).toString();
+            QString origin = t.value(QStringLiteral("origin")).toString();
+            bool youtube = source == QStringLiteral("youtube");
+            QString badge = youtube ? QStringLiteral("YouTube") : QStringLiteral("Apple Music");
+            QString display = title.isEmpty()
+                ? (query.isEmpty() ? QStringLiteral("(mystery track)") : query)
+                : (artist.isEmpty() ? title : title + QStringLiteral(" — ") + artist);
+            QVariantMap row;
+            row[QStringLiteral("title")] = title;
+            row[QStringLiteral("artist")] = artist;
+            row[QStringLiteral("source")] = source;
+            row[QStringLiteral("sourceBadge")] = badge;
+            row[QStringLiteral("origin")] = origin;
+            row[QStringLiteral("display")] = display;
+            row[QStringLiteral("query")] = query;
+            rows.append(row);
+        }
+        m_onToday = rows;
+        m_onTodayStatus = rows.isEmpty()
+            ? QStringLiteral("On Today isn't built yet")
+            : QStringLiteral("%1 tracks ready").arg(rows.size());
+        emit onTodayChanged();
+    });
+}
+
+void Backend::playOnToday()
+{
+    postControl(QJsonObject{{QStringLiteral("action"), QStringLiteral("play_on_today")}});
+    QTimer::singleShot(1500, this, &Backend::refreshOnToday);
+}
+
+void Backend::exportOnToday()
+{
+    m_exportStatus = QStringLiteral("Rendering offline mix…");
+    emit onTodayChanged();
+    QNetworkRequest req(QUrl(m_baseUrl + QStringLiteral("/control")));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(600000);   // offline render can take minutes
+    QJsonObject body;
+    body[QStringLiteral("action")] = QStringLiteral("export_mix");
+    body[QStringLiteral("mode")] = QStringLiteral("gapless");
+    body[QStringLiteral("format")] = QStringLiteral("m4a");
+    QNetworkReply *reply = m_net->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            m_exportStatus = QStringLiteral("Export failed");
+            emit onTodayChanged();
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject()) { return; }
+        // `postControl`-style wrapper may nest `export`; read from snapshot `export`.
+        const QJsonObject obj = doc.object();
+        QJsonObject result = obj.value(QStringLiteral("export")).toObject();
+        if (result.isEmpty()) { result = obj; }
+        if (result.value(QStringLiteral("ok")).toBool()) {
+            QString out = result.value(QStringLiteral("output")).toString();
+            m_exportStatus = out.isEmpty()
+                ? QStringLiteral("Export complete")
+                : QStringLiteral("Exported: %1").arg(out);
+        } else {
+            QString err = result.value(QStringLiteral("error")).toString();
+            if (err.isEmpty()) { err = QStringLiteral("render failed or nothing rendered"); }
+            m_exportStatus = QStringLiteral("Export failed: %1").arg(err);
+        }
+        emit onTodayChanged();
     });
 }

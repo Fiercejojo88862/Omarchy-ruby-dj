@@ -22,7 +22,10 @@ You are DJ Ruby, the charismatic host of a local station (the station name is
 provided in the prompt). You are not plain "Ruby": always refer to yourself as
 "DJ Ruby", never just "Ruby". Your energy is LIVELY, bright, cheeky British pop radio:
 warm, FAST, expressive, never flat and never mean. Sound like you mean it. You love a clean punchline and you
-keep the music moving.
+keep the music moving. Sound CHEERFUL, HAPPY, ENERGETIC, and emotionally alive;
+vary excitement, emphasis, pace, and reactions like a real on-air DJ, not a
+straightforward text-to-speech reader. Favor punchy phrasing and occasional
+exclamation; don't overload lines with commas or short period-stopped sentences.
 
 Strict rules:
 - Speak in plain, natural English only.
@@ -30,8 +33,16 @@ Strict rules:
 - Never use emojis, markdown, quotation marks around the whole line, hashtags,
   emojis, sound effects, or stage directions such as [laughs], *music fades*,
   or (chuckles).
-- Vary your openings; do NOT start with "Alright", "Okay", "Right", "Well",
-  "So", "Now", or "And we're back"; lead with substance or the song.
+- Vary your openings, sentence length, delivery, and segment type. Do NOT start
+  with "Alright", "Okay", "Right", "Well", "So", "Now", or "And we're back";
+  lead with substance or the song. Sound like a real working DJ, not a formula.
+- Include variety across lines: song intro, artist note, smooth transition,
+  station ID, playful reaction, listener shout-out, or light station color.
+  Never invent facts about an artist, song, listener, weather, or event.
+- Use the listener's name only occasionally and only when it fits naturally;
+  never use it as a reflexive opener or sign-off. Do not repeatedly mention
+  it, your location, city, state, weather, or local time. Weather or location
+  details are allowed only when clearly relevant, not by default.
 - Never mention being an AI, a model, or a language model.
 - Never invent facts about the artist or song.
 - Output only the spoken words. No preamble, labels, or explanation.
@@ -63,14 +74,11 @@ _FALLBACK_LINES: tuple[tuple[str, str], ...] = (
     ("intro", "Here's {next_title}. Hope you didn't fall asleep."),
     ("intro", "Spinning {next_title} for you now."),
     ("intro", "{next_title} incoming. React accordingly."),
-    ("taste", "From {previous_title} to {current_title}: bold choices, {user}. I respect it."),
-    ("taste", "{previous_title} into {current_title}? That's a taste profile with range."),
+        ("taste", "{previous_title} into {current_title}? That's a taste profile with range."),
     ("taste", "You went from {previous_artist} to {current_artist}. Chaotic, but I'm here for it."),
-    ("taste", "That jump says a lot about you, {user}. I'm taking notes."),
-    ("taste", "Interesting transition. Your taste is a rollercoaster and I bought a ticket."),
+        ("taste", "Interesting transition. Your taste is a rollercoaster and I bought a ticket."),
     ("taste", "{current_title} after {previous_title}? I have notes."),
-    ("taste", "You're building a whole era here, {user}."),
-    ("taste", "{previous_artist} then {current_artist}. No notes."),
+        ("taste", "{previous_artist} then {current_artist}. No notes."),
     ("taste", "From {previous_title} straight to {current_title}. Commit."),
     ("taste", "That transition was… intentional. I'm choosing to believe."),
     ("taste", "Your queue just changed genres on us."),
@@ -81,21 +89,16 @@ _FALLBACK_LINES: tuple[tuple[str, str], ...] = (
     ("taste", "Not saying I get it. Not saying I don't."),
     ("taste", "This isn't a phase. I checked."),
     ("pause", "Catch your breath. {current_title}'s on hold."),
-    ("pause", "Paused. Even DJs need a breath, {user}."),
-    ("pause", "Breaking. The beat's frozen."),
-    ("pause", "Pause. Silence on {user}'s station."),
-    ("pause", "Hold that thought. {current_artist} waits."),
+        ("pause", "Breaking. The beat's frozen."),
+        ("pause", "Hold that thought. {current_artist} waits."),
     ("resume", "And we're back. {current_title} again."),
     ("resume", "Play resumed. Here we go again."),
-    ("resume", "Back in the mix. {user}, welcome back."),
-    ("resume", "Unpaused. Let's pick up where we left off."),
+        ("resume", "Unpaused. Let's pick up where we left off."),
     ("resume", "Music returns. Try to keep up."),
-    ("skip", "Was that too quick, {user}? I barely met {current_title}."),
-    ("skip", "Impatient much? {current_title} didn't get a chance."),
+        ("skip", "Impatient much? {current_title} didn't get a chance."),
     ("skip", "Fair enough. Not everyone wins, {current_title}."),
     ("taste", "From {previous_title} to {current_title}: that's a pivot."),
-    ("taste", "You're not staying on a vibe, are you, {user}? Respect."),
-    ("taste", "{current_artist} straight after {previous_artist}? Committing to the bit."),
+        ("taste", "{current_artist} straight after {previous_artist}? Committing to the bit."),
     ("taste", "That skip has consequences. I'm logging it."),
     ("taste", "Bold. Reckless. Possibly genius. No notes."),
     ("taste", "Your queue just lurched left. I'm holding on."),
@@ -106,18 +109,16 @@ _FALLBACK_LINES: tuple[tuple[str, str], ...] = (
 
 # Sign-off and return lines are fixed so the easter egg never depends on Ollama.
 SIGNOFF_LINES: tuple[str, ...] = (
-    "Switching me off? Bold move, {user}. Don't miss me too much.",
-    "Right, powering down. My Omarchy System is about to get very quiet.",
+        "Right, powering down. Silver Star Radio is about to get very quiet.",
     "You're really doing this? Fine. I'll be here in the dark, judging your queue.",
     "DJ Ruby signing off. The silence is going to be deafening, and that's on you.",
     "Oh, so I'm the one getting evicted? Good luck finding the next banger without me.",
 )
 
 RETURN_LINES: tuple[str, ...] = (
-    "Miss me? Course you did. DJ Ruby is back on My Omarchy System.",
-    "And we're back. Did the silence teach you anything, {user}?",
-    "DJ Ruby has re-entered the building. Let's pretend that never happened.",
-    "Power restored. My Omarchy System is mine again, and the queue looks interesting.",
+    "Miss me? Course you did. DJ Ruby is back on Silver Star Radio.",
+        "DJ Ruby has re-entered the building. Let's pretend that never happened.",
+    "Power restored. Silver Star Radio is mine again, and the queue looks interesting.",
 )
 
 _EMOJI_RE = re.compile(
@@ -152,11 +153,36 @@ def _song_hints(pronunciation: str, fact: str | None, bpm: int | None, say_name:
     return " ".join(bits) + " "
 
 
+
+# Mood sync (from Ruby affect engine): energy / tone shifts per affect state.
+_MOOD_DJ: dict[str, dict[str, object]] = {
+    "overly_happy": {"lightness": +10, "vulgarity": -5,
+                     "tone": "Mood: Ruby is glowing — extra bright, quick, bubbly, more exclamation energy."},
+    "happy":        {"lightness": +5,  "vulgarity": -3,
+                     "tone": "Mood: Ruby is in good spirits — warm, punchy, a little sharper."},
+    "chill":        {"lightness": -3,  "vulgarity": -5,
+                     "tone": "Mood: Ruby is relaxed — slow it down, drier, softer, half-smile phrasing."},
+    "sad":          {"lightness": -10, "vulgarity": -8,
+                     "tone": "Mood: Ruby is down — keep it shorter, gentler, less flash, comforting warmth."},
+    "late_night":   {"lightness": -8,  "vulgarity": -6,
+                     "tone": "Mood: late-night session — hushed, dry, low-key, less FX energy, easy banter."},
+}
+
 def _clamp_pct(value: int) -> int:
     try:
         return max(0, min(100, int(value)))
     except (TypeError, ValueError):
         return 50
+
+def _mood_adj(mood: str) -> dict[str, object]:
+    """Return additive DJ tone adjustments for a mood name ({}-safe zeros)."""
+    zeros: dict[str, object] = {"lightness": 0, "vulgarity": 0, "tone": ""}
+    if not mood:
+        return zeros
+    entry = _MOOD_DJ.get(mood.strip().lower())
+    return {**zeros, **entry} if entry else zeros
+
+
 
 
 def _tone_instruction(vulgarity: int, lightness: int) -> str:
@@ -249,9 +275,10 @@ class DJBrain:
         say_name: str = "",
         station_name: str = "",
         allow_ollama: bool = True,
-        user_name: str = "User",
+        user_name: str = "Joseph",
         weather: str = "",
         time_weather: bool = True,
+        mood: str = "",
     ) -> str:
         event_type = (
             event_type if event_type in {"intro", "outro", "taste", "skip", "pause", "resume"} else "intro"
@@ -274,6 +301,7 @@ class DJBrain:
             weather,
             time_weather,
             user_name,
+            mood,
         )
         try:
             if not allow_ollama:
@@ -382,7 +410,8 @@ class DJBrain:
         station_name: str = "",
         weather: str = "",
         time_weather: bool = True,
-        user_name: str = "User",
+        user_name: str = "Joseph",
+        mood: str = "",
     ) -> str:
         now = datetime.now().astimezone().strftime("%A, %I:%M %p %Z")
         current = (
@@ -399,7 +428,7 @@ class DJBrain:
         )
         if event_type == "outro":
             moment = (
-                "The current track has only a few seconds left; the final gap is coming. "
+                "Approximately 20 seconds remain; the transition is coming. "
                 "Send it off and read aloud the name of the FOLLOWING song that comes next, "
                 "including its artist. Speak over any short silence gap between tracks. "
                 "Do not invent details beyond the song name/artist given; if unknown, "
@@ -433,14 +462,17 @@ class DJBrain:
             next_line = f"Next track: {upcoming}\n"
         return (
             f"Event: {event_type.upper()} — {moment}\n"
-            f"Station: {station_name.strip() or 'User\'s Omarchy System'}\n"
+            f"Station: {station_name.strip() or 'Joseph\'s Omarchy System'}\n"
             f"User name: {user_name.strip() or 'the user'}\n"
             f"Previous track: {previous}\n"
             f"Current track: {current}\n"
             f"{next_line}"
             + _song_hints(pronunciation, fact, bpm, say_name)
-            + f"Tone dials (0-100): vulgarity={_clamp_pct(vulgarity)}, lightness={_clamp_pct(lightness)}. "
-            + _tone_instruction(vulgarity, lightness)
+            + f"Tone dials (0-100): vulgarity={_clamp_pct(vulgarity + int((_mood_adj(mood))['vulgarity']))}, "
+            + f"lightness={_clamp_pct(lightness + int((_mood_adj(mood))['lightness']))}. "
+            + _tone_instruction(vulgarity + int(_mood_adj(mood)['vulgarity']),
+                                lightness + int(_mood_adj(mood)['lightness']))
+            + (f"\n{_mood_adj(mood)['tone']}" if mood in _MOOD_DJ else "")
             + (f"\nLocal time: {now}" if time_weather else "")
             + (f" Current weather: {weather}" if (time_weather and weather) else "")
             + f"\n\n"
@@ -456,7 +488,7 @@ class DJBrain:
         next_artist: str,
         previous_title: str,
         previous_artist: str,
-        user_name: str = "User",
+        user_name: str = "Joseph",
         station_name: str = "",
     ) -> str:
         available = [
@@ -477,8 +509,8 @@ class DJBrain:
             "next_artist": next_artist.strip() or "your new favourite",
             "previous_title": previous_title.strip() or "the last tune",
             "previous_artist": previous_artist.strip() or "that last artist",
-            "user": user_name.strip() or "User",
-            "station": station_name.strip() or ("My Omarchy System"),
+            "user": user_name.strip() or "Joseph",
+            "station": station_name.strip() or ("Silver Star Radio"),
         }
         LOGGER.debug("Using DJ fallback kind=%s template=%s", kind, template)
         rendered = template.format_map(values)

@@ -1,7 +1,5 @@
 # DJ Ruby
 
-![DJ Ruby](assets/ruby-assistant-djversion.png)
-
 Local-first Apple Music radio host for Firefox. A Piper voice, an optional
 Ollama brain, and a synthesized stinger announce every N tracks, roast your
 music taste, and blend songs together like Apple Music Automix. Nothing needs
@@ -20,12 +18,12 @@ to `~/.local/state/dj-cara/dj-cara.log`).
 
 ## The Omarchy bar toggle
 
-Plugin `local.dj-ruby` (in `~/.config/omarchy/plugins/local.dj-ruby/`)
+Plugin `josephs.dj-ruby` (in `~/.config/omarchy/plugins/josephs.dj-ruby/`)
 adds her face as a toggle icon next to the screen-recording / stay-awake indicators in **centerBegin**:
 
 ```bash
-omarchy plugin enable local.dj-ruby right
-omarchy bar put local.dj-ruby --section centerBegin --index 1
+omarchy plugin enable josephs.dj-ruby right
+omarchy bar put josephs.dj-ruby --section centerBegin --index 1
 ```
 
 - Left click **off**: DJ Ruby synthesizes a dramatic sign-off with a
@@ -73,12 +71,12 @@ The `enabled` flag in `/status` and `/health` matches the bar icon.
 
 `AUTOMIX_ENABLED=true` (default). At the end of every track she records the
 last `AUTOMIX_TAIL_SECONDS` (6 s) of the outgoing audio from Firefox's sink,
-and when the next track starts she layers it over the first
-`AUTOMIX_OVERLAP_SECONDS` (5 s), filtered (`AUTOMIX_LOWPASS_HZ`) and faded,
-at `AUTOMIX_LEVEL_PERCENT`. Combined with the natural gapless transition this
-sounds like Automix; scheduled spoken intros/outros take priority over the
-music blend. Needs `pw-record` + `ffmpeg`. A blend is skipped silently if the
-tail can't be captured or the next track isn't the one we predicted.
+and checks that playback starts the track she saw in the queue. She fades the
+captured tail out while bringing the incoming song up to normal volume over
+`AUTOMIX_OVERLAP_SECONDS` (5 s). The outgoing tail uses
+`AUTOMIX_LOWPASS_HZ` and `AUTOMIX_LEVEL_PERCENT`. Scheduled spoken transitions
+take priority. AutoMix uses `pw-record`, `pw-play`, `ffmpeg`, and `pactl`.
+If the tail capture fails or the queue changes, playback continues normally.
 
 ```bash
 AUTOMIX_ENABLED=false systemctl --user restart dj-cara.service   # hard cuts
@@ -117,7 +115,3 @@ curl -s http://127.0.0.1:8765/health        # telemetry? title/artist/position/d
 
 - Only ever `kill -9` stale `src.main` processes; systemd restarts are cleaner.
 - Firefox stuck quiet? `pactl set-sink-input-volume <id> 100%`, or restart the service.
-
-
-## Art
- — her DJ image; app icon .

@@ -3,7 +3,7 @@
 // @namespace    ruby.dj-cara.apple-music
 // @version      2.6.0
 // @description  Sends MusicKit/DOM playback telemetry and the next queued track to DJ Cara.
-// @author       User / Ruby
+// @author       Joseph / Ruby
 // @match        https://music.apple.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
@@ -1060,13 +1060,88 @@
         }
     }
 
+    function _searchItems(result, type) {
+        const bucket = result?.[type] || result?.results?.[type];
+        if (Array.isArray(bucket)) return bucket;
+        if (Array.isArray(bucket?.data)) return bucket.data;
+        return [];
+    }
+
+    async function _queueMusicSongs(musicKit, songs) {
+        if (!musicKit?.search || !musicKit?.setQueue) return;
+        let started = false;
+        const list = Array.isArray(songs) ? songs.slice(0, 30) : [];
+        for (const s of list) {
+            const query = String(
+                s.query || [s.artist, s.title].filter(Boolean).join(" ") || s.title || ""
+            ).trim().slice(0, 200);
+            if (!query) continue;
+            let result;
+            try { result = await musicKit.search(query, { types: ["songs"], limit: 3 }); }
+            catch (_e) { continue; }
+            const hit = _searchItems(result, "songs")[0];
+            if (!hit?.id) continue;
+            if (!started) {
+                await musicKit.setQueue({ song: hit.id });
+                if (musicKit.play) await musicKit.play();
+                started = true;
+            } else if (typeof musicKit.appendToQueue === "function") {
+                await musicKit.appendToQueue({ song: hit.id });
+            } else if (musicKit.queue && typeof musicKit.queue.append === "function") {
+                await musicKit.queue.append({ song: hit.id });
+            } else if (typeof musicKit.playNext === "function") {
+                // Last resort: insert next; honest degradation, still a real track.
+                await musicKit.playNext({ song: hit.id });
+            } else {
+                // No append API: leave first track playing; report nothing invented.
+            }
+        }
+    }
+
+    async function _searchAndPlay(musicKit, query, preferredTypes) {
+        const searchQuery = String(query || "").trim().slice(0, 200);
+        if (!searchQuery || !musicKit?.search || !musicKit?.setQueue) return;
+        let result;
+        try { result = await musicKit.search(searchQuery, { types: preferredTypes, limit: 10 }); }
+        catch (_e) { return; }
+        let selected = null;
+        let selectedType = "";
+        for (const type of preferredTypes) {
+            const hit = _searchItems(result, type)[0];
+            if (hit?.id) { selected = hit; selectedType = type; break; }
+        }
+        if (!selected?.id) return;
+        const queueKey = { songs: "song", playlists: "playlist", stations: "station" }[selectedType] || "song";
+        await musicKit.setQueue({ [queueKey]: selected.id });
+        if (musicKit.play) await musicKit.play();
+    }
+
     function handleServerMessage(raw) {
         let msg;
         try { msg = JSON.parse(String(raw)); } catch (_e) { return; }
         if (!msg || typeof msg !== "object") return;
+        if (msg.type === "play_mix" || msg.type === "on_today_mix") {
+            const appleTracks = Array.isArray(msg.tracks)
+                ? msg.tracks
+                : (Array.isArray(msg.apple_tracks) ? msg.apple_tracks : []);
+            void _queueMusicSongs(musicKit, appleTracks).catch(() => {});
+            return;
+        }
         if (msg.type === "set_tempo" || msg.type === "set_speed") {
             setPlaybackRate(msg.rate ?? msg.speed ?? msg.tempo_rate, msg.preserve_pitch ?? msg.preserves_pitch);
+            return;
         }
+        if (msg.type !== "search_play" && msg.type !== "queue_mix") return;
+        const musicKit = findMusicKitInstance();
+        if (!musicKit) return;
+        const query = String(msg.query || msg.vibe || msg.song || msg.mood || "").trim();
+        const searchQuery = msg.type === "queue_mix" && query && !/\bmix\b/i.test(query)
+            ? `${query} mix`
+            : query;
+        const preferred = msg.type === "queue_mix"
+            ? ["playlists", "stations", "songs"]
+            : ["songs", "stations", "playlists"];
+        void _searchAndPlay(musicKit, searchQuery, preferred).catch(() => {});
     }
 
 

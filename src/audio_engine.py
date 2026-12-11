@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
 import re
 import shutil
@@ -39,6 +40,44 @@ class AudioEngineError(RuntimeError):
     """Raised when a required audio operation fails."""
 
 
+
+# ------------------------------------------------------------------
+# Feature 8: Broadcast Booth Mixing — beds + vinyl + Silver Star Radio stinger
+# ------------------------------------------------------------------
+BOOTH_WAV = Path("/tmp/ruby_booth.wav")
+BOOTH_RAW = Path("/tmp/ruby_booth_raw.wav")
+BOOTH_BED_WAV = Path("/tmp/ruby_booth_bed.wav")
+BOOTH_FM_WAV = Path("/tmp/ruby_booth_fm.wav")
+
+
+def _project_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def find_broadcast_beds() -> dict[str, Path]:
+    project = _project_root()
+    beds_dir = project / "assets" / "beds"
+    stingers_dir = project / "assets" / "stingers"
+    found: dict[str, Path] = {}
+
+    def _first(directory: Path, names: tuple[str, ...], key: str) -> None:
+        if not directory.is_dir():
+            return
+        for name in names:
+            for ext in (".wav", ".mp3", ".ogg"):
+                p = directory / (name + ext)
+                if p.is_file():
+                    found[key] = p
+                    return
+
+    _first(beds_dir, ("radio_bed", "bed", "silver_star_radio_bed"), "bed")
+    _first(beds_dir, ("vinyl_crackle", "crackle", "vinyl"), "vinyl")
+    _first(stingers_dir, ("silver_star", "silver_star_radio", "silverstar"), "stinger")
+    if "stinger" not in found:
+        _first(stingers_dir, ("chime",), "stinger")
+    return found
+
+
 class AudioEngine:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -50,42 +89,99 @@ class AudioEngine:
         self._ffmpeg = shutil.which("ffmpeg")
         self._ffprobe = shutil.which("ffprobe")
 
-    async def synthesize_radio_voice(self, text: str) -> Path:
-        """Synthesize text through Piper and the FM broadcast chain."""
-        text = " ".join(text.split())
-        if not text:
-            raise AudioEngineError("Cannot synthesize empty DJ copy")
-        self.settings.validate_tts_paths()
-        if self._ffmpeg is None:
-            raise AudioEngineError("ffmpeg is not installed")
+    async def _render_edge_tts(
+        self, text: str, output: Path, *, voice: str, pitch: str,
+        rate: str, volume: str,
+    ) -> bool:
+        """Render energetic online speech; reduce punctuation dead air."""
+        edge = shutil.which("edge-tts")
+        if not edge:
+            return False
+        # Keep sentence energy without inserting an extra pause after commas.
+        talking = re.sub(r",\s*", " ", text)
+        talking = re.sub(r"\s+,", "", talking)
+        talking = re.sub(r"(?<=[A-Za-z0-9])\.(?=\s|$)", "!", talking)
+        output.unlink(missing_ok=True)
+        command = [
+            edge,
+            "--voice", voice,
+            "--pitch=" + pitch,
+            "--rate=" + rate,
+            "--volume=" + volume,
+            "--text", talking,
+            "--write-media", str(output),
+            "--no-progress",
+        ]
+        code, _stdout, stderr = await self._run_command(command, timeout=90)
+        if code != 0 or not output.is_file() or output.stat().st_size < 100:
+            LOGGER.warning("Online voice failed: %s", self._error_text(stderr))
+            output.unlink(missing_ok=True)
+            return False
+        return True
 
-        for path in (RAW_WAV, EQ_WAV, BROADCAST_WAV):
-            path.unlink(missing_ok=True)
+    async def _render_raw_voice(self, text: str, output: Path) -> None:
+        """Render raw voice, preferring regular Ruby's online voice when selected."""
+        output.unlink(missing_ok=True)
+        conf_path = Path.home() / ".config" / "voice-assistant" / "voice.conf"
+        try:
+            lines = conf_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        regular: dict[str, str] = {}
+        for line in lines:
+            key, separator, value = line.partition("=")
+            if separator:
+                regular[key.strip()] = value.split("#", 1)[0].strip()
 
+        def voice_setting(regular_key: str, env_key: str, default: str) -> str:
+            return (os.environ.get(env_key) or regular.get(regular_key) or default).strip()
+
+        engine = voice_setting("VOICE_ENGINE", "DJ_TTS_ENGINE", "piper").lower()
+        if engine in {"edge", "online", "microsoft", "microsoft_edge"}:
+            rendered = await self._render_edge_tts(
+                text, output,
+                voice=voice_setting(
+                    "VOICE_EDGE_VOICE", "DJ_EDGE_VOICE", "en-US-EmmaMultilingualNeural",
+                ),
+                pitch=voice_setting("VOICE_EDGE_PITCH", "DJ_EDGE_PITCH", "+10Hz"),
+                rate=voice_setting("VOICE_EDGE_RATE", "DJ_EDGE_RATE", "+0%"),
+                volume=voice_setting("VOICE_EDGE_VOLUME", "DJ_EDGE_VOLUME", "+0%"),
+            )
+            if rendered:
+                LOGGER.info("Synthesizing DJ voice with regular Ruby online voice")
+                return
+            LOGGER.warning("Online voice failed; falling back to Piper")
+
+        piper = str(self.settings.piper_bin)
         piper_command = [
-            str(self.settings.piper_bin),
-            "--model",
-            str(self.settings.piper_model),
-            "--output_file",
-            str(RAW_WAV),
-            # liveliness: a touch faster + more expressive prosody, light pauses
+            piper,
+            "--model", str(self.settings.piper_model),
+            "--output_file", str(output),
             "--length-scale", f"{self.settings.piper_length_scale:.3f}",
             "--noise-scale", f"{self.settings.piper_noise_scale:.3f}",
             "--noise-w", f"{self.settings.piper_noise_w:.3f}",
             "--sentence-silence", f"{self.settings.piper_sentence_silence:.3f}",
         ]
-        LOGGER.info("Synthesizing DJ voice with Piper")
+        LOGGER.info("Synthesizing DJ voice with Piper fallback")
         code, _stdout, stderr = await self._run_command(
-            piper_command,
-            timeout=90,
-            stdin_data=text.encode("utf-8"),
+            piper_command, timeout=90, stdin_data=text.encode("utf-8"),
         )
         if code != 0:
-            raise AudioEngineError(
-                f"Piper failed ({code}): {self._error_text(stderr)}"
-            )
-        if not RAW_WAV.is_file() or RAW_WAV.stat().st_size < 100:
-            raise AudioEngineError("Piper produced no usable WAV output")
+            raise AudioEngineError(f"Piper failed ({code}): {self._error_text(stderr)}")
+        if not output.is_file() or output.stat().st_size < 100:
+            raise AudioEngineError("Voice synthesis produced no usable output")
+
+    async def synthesize_radio_voice(self, text: str) -> Path:
+        """Synthesize text through Piper and the FM broadcast chain."""
+        text = " ".join(text.split())
+        if not text:
+            raise AudioEngineError("Cannot synthesize empty DJ copy")
+        if self._ffmpeg is None:
+            raise AudioEngineError("ffmpeg is not installed")
+
+        for path in (RAW_WAV, EQ_WAV, BROADCAST_WAV):
+            path.unlink(missing_ok=True)
+        await self._render_raw_voice(text, RAW_WAV)
 
         eq_command = [
             self._ffmpeg,
@@ -123,6 +219,97 @@ class AudioEngine:
 
         EQ_WAV.replace(BROADCAST_WAV)
         return BROADCAST_WAV
+
+
+    async def render_broadcast_break(self, text: str, output: Path | None = None,
+                                     *, include_stinger: bool = True) -> Path:
+        """Feature 8 — render one Silver Star Radio break.
+
+        Voice (Piper) + subtle radio bed + vinyl crackle + station stinger,
+        layered *under* voice; **then** FM mastering. `text` is spoken copy
+        (station IDs, intros, weather...). Returns rendered wav path.
+        """
+        text = " ".join(text.split())
+        if not text:
+            raise AudioEngineError("Cannot synthesize empty broadcast break")
+        if self._ffmpeg is None:
+            raise AudioEngineError("ffmpeg is not installed")
+        output = output or BOOTH_WAV
+
+        for path in (BOOTH_RAW, BOOTH_BED_WAV, BOOTH_FM_WAV, output):
+            path.unlink(missing_ok=True)
+        await self._render_raw_voice(text, BOOTH_RAW)
+
+        beds = find_broadcast_beds()
+        voice_input = BOOTH_RAW
+        if beds:
+            mixed = await self._mix_booth_beds_under(
+                BOOTH_RAW, BOOTH_BED_WAV, beds,
+                include_stinger=include_stinger)
+            if mixed:
+                voice_input = BOOTH_BED_WAV
+
+        eq_command = [
+            self._ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(voice_input), "-af", FM_FILTER,
+            "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(output),
+        ]
+        code, _stdout, stderr = await self._run_command(eq_command, timeout=60)
+        if code != 0 or not output.is_file() or output.stat().st_size < 100:
+            raise AudioEngineError(
+                f"ffmpeg FM mastering failed ({code}): {self._error_text(stderr)}")
+        return output
+
+    async def _mix_booth_beds_under(self, voice_raw: Path, output: Path,
+                                    beds: dict[str, Path], *,
+                                    include_stinger: bool = True) -> bool:
+        if self._ffmpeg is None or not voice_raw.is_file():
+            return False
+        gain = max(0.0, self.settings.dj_voice_gain)
+        inputs = [self._ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                  "-i", str(voice_raw)]
+        filters = ["[0:a]aformat=sample_rates=48000:channel_layouts=stereo[voice]"]
+        labels = ["[voice]"]
+        n_in = 1
+
+        if "bed" in beds:
+            inputs += ["-stream_loop", "-1", "-i", str(beds["bed"])]
+            i = n_in; n_in += 1
+            filters.append(
+                f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"volume=0.06[bed]")
+            labels.append("[bed]")
+        if "vinyl" in beds:
+            inputs += ["-stream_loop", "-1", "-i", str(beds["vinyl"])]
+            i = n_in; n_in += 1
+            filters.append(
+                f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"volume=0.10[vinyl]")
+            labels.append("[vinyl]")
+        if include_stinger and "stinger" in beds:
+            inputs += ["-i", str(beds["stinger"])]
+            i = n_in; n_in += 1
+            filters.append(
+                f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"volume={0.22 * gain:.3f},apad[sting]")
+            labels.append("[sting]")
+
+        filters.append(
+            "".join(labels)
+            + f"amix=inputs={len(labels)}:duration=first:dropout_transition=0:"
+              "normalize=0[out]")
+        command = inputs + ["-filter_complex", ";".join(filters),
+                            "-map", "[out]", "-ar", "48000", "-ac", "2",
+                            "-c:a", "pcm_s16le", str(output)]
+        try:
+            code, _stdout, stderr = await self._run_command(command, timeout=60)
+        except Exception:
+            LOGGER.debug("booth bed mix failed", exc_info=True)
+            return False
+        if code != 0 or not output.is_file() or output.stat().st_size < 100:
+            LOGGER.debug("booth bed ffmpeg error: %s", self._error_text(stderr))
+            return False
+        return True
 
     async def _merge_stinger(
         self, stinger: Path, voice: Path, output: Path
@@ -301,6 +488,38 @@ class AudioEngine:
                 self._error_text(stderr),
             )
 
+    async def broadcast_rendered_announcement(self, text: str, audio_path: Path,
+                                              *, notify: bool = True) -> None:
+        """Duck, play a pre-rendered audio file, restore. Same restore safety."""
+        async with self._announcement_lock:
+            text = " ".join(text.split()) or "DJ Ruby"
+            sink_ids = await self.get_firefox_sink_inputs()
+            try:
+                if sink_ids:
+                    self._ducked_sink_ids = set(sink_ids)
+                    await self.ramp_firefox_volume(
+                        sink_ids, self.settings.normal_volume_percent,
+                        self.settings.duck_volume_percent)
+                if notify:
+                    await self._notify(text)
+                if self._pw_play is None:
+                    raise AudioEngineError("pw-play is not installed")
+                code, _stdout, stderr = await self._run_command(
+                    self._play_command(audio_path), timeout=180)
+                if code != 0:
+                    raise AudioEngineError(
+                        f"pw-play failed ({code}): {self._error_text(stderr)}")
+            finally:
+                if sink_ids:
+                    try:
+                        await self.ramp_firefox_volume(
+                            sink_ids, self.settings.duck_volume_percent,
+                            self.settings.normal_volume_percent)
+                    except Exception:
+                        LOGGER.exception("Could not restore Firefox volume")
+                        self.restore_now_sync()
+                self._ducked_sink_ids.clear()
+
     async def broadcast_announcement(
         self, text: str, use_transition_fx: bool = False
     ) -> None:
@@ -312,7 +531,16 @@ class AudioEngine:
 
             # Synthesize before touching volume: a TTS failure must not leave
             # the music ducked with no DJ.
-            audio_path = await self.synthesize_radio_voice(text)
+            # Feature 8: when booth beds are present, render break with
+            # bed + vinyl + station stinger *under* voice, then FM.
+            try:
+                from src.audio_engine import find_broadcast_beds
+            except Exception:
+                find_broadcast_beds = None  # type: ignore
+            if find_broadcast_beds is not None and find_broadcast_beds():
+                audio_path = await self.render_broadcast_break(text)
+            else:
+                audio_path = await self.synthesize_radio_voice(text)
 
             sink_ids = await self.get_firefox_sink_inputs()
             transition_applied = False
@@ -515,7 +743,7 @@ class AudioEngine:
             return await self._run_command(play_command, timeout=60)
 
         normal = self.settings.normal_volume_percent
-        start = round(normal * 0.35)
+        start = 0  # Fade the incoming track up symmetrically with tail fade-out.
         self._ducked_sink_ids = set(sink_ids)
         try:
             await self.ramp_firefox_volume(sink_ids, start, start, steps=1, duration=0)
@@ -687,6 +915,9 @@ class AudioEngine:
     async def _render_signoff(self, text: str) -> Path:
         # Normal voice, no tape-stop/slowdown/dive — sign-off shouldn't sound
         # scary or possessed. The easter egg is in the phrase, not the DSP.
+        # Feature 8: station breaks get beds + stinger when assets exist.
+        if find_broadcast_beds():
+            return await self.render_broadcast_break(text)
         return await self.synthesize_radio_voice(text)
 
     def _play_command(self, audio_path: Path) -> list[str]:

@@ -9,6 +9,7 @@ import signal
 import sys
 import json
 import shutil
+import sqlite3
 import subprocess
 import time
 from dataclasses import replace
@@ -21,10 +22,59 @@ from .config import ConfigError, Settings, load_settings
 from .dj_brain import RETURN_LINES, SIGNOFF_LINES, DJBrain
 from .mpris_watcher import EventType, MprisEvent, MprisWatcher
 from .phrases import PhraseBook
-from .song_info import SongInfo, song_info
+from .song_info import SongInfo, apply_pronunciation, song_info
 
 LOGGER = logging.getLogger("dj_cara")
 
+
+_MOOD_FX_DENSITY = {
+    "overly_happy": 1.0,
+    "happy": 0.8,
+    "chill": 0.5,
+    "sad": 0.3,
+    "late_night": 0.35,
+}
+
+
+
+def _pick_callback(context: str = "signoff") -> str:
+    """One cooldown-cleared callback from Ruby's shared memory.db; marks used."""
+    db_path = Path.home() / ".local/share/voice-assistant/memory.db"
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3)
+    except sqlite3.Error:
+        return ""
+    try:
+        cur = conn.execute("SELECT * FROM callbacks")
+        cols = [c[0] for c in cur.description]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    except sqlite3.Error:
+        conn.close()
+        return ""
+    conn.close()
+    now = time.time()
+    eligible = [r for r in rows
+                if float(r.get("last_used") or 0) + float(r.get("cooldown") or 86400) <= now]
+    if not eligible:
+        return ""
+    eligible.sort(key=lambda r: float(r.get("weight") or 1.0), reverse=True)
+    pick = eligible[0]
+    blurb = str(pick.get("detail") or pick.get("theme") or "").strip().rstrip(".")
+    if not blurb:
+        return ""
+    frames = ("One last callback — {x}.", "Shout-out to {x}.",
+              "Remember when {x}? Good times.", "Inside joke drop: {x}.")
+    frame = frames[int(pick.get("uses") or 0) % len(frames)]
+    line = frame.format(x=blurb)
+    try:
+        rw = sqlite3.connect(str(db_path), timeout=3)
+        rw.execute("UPDATE callbacks SET last_used=?, uses=uses+1 WHERE id=?",
+                   (now, pick.get("id")))
+        rw.commit()
+        rw.close()
+    except sqlite3.Error:
+        pass
+    return " " + line
 
 class DJOrchestrator:
     """Turn playback events into occasional, well-timed DJ announcements."""
@@ -44,6 +94,13 @@ class DJOrchestrator:
         self.dry_run = dry_run
         self.auto_fx = True
         self.auto_tempo_match = True
+        self.mood = "happy"          # synced from Ruby affect engine
+        self.mood_fx_density: float | None = None
+        from .yt_playback import YtPlayback
+        self._yt_playback = YtPlayback()
+        self._last_on_today: dict = {}
+        self._last_export: dict = {}
+        self._guess_intro: dict = {}
         self._auto_fx_last = ""
         self._auto_fx_count = 0
         self._tempo_match_last_key = ""
@@ -100,6 +157,15 @@ class DJOrchestrator:
                 action_key = action.strip().lower().replace("-", "_")
                 if action_key in {"mix_two", "mix"}:
                     await self._mix_two(payload)
+                elif action_key in {"remix", "remix_versions", "render_remix"}:
+                    from .remix import render_remix_variants
+                    source = payload.get("source") or payload.get("audio") or payload.get("audio_a")
+                    if not source:
+                        raise ValueError("remix needs a local or licensed source audio file")
+                    outputs = await render_remix_variants(
+                        source, payload.get("output_dir") or None,
+                    )
+                    self._record_last_line("REMIX", f"Rendered {len(outputs)} remix versions")
                 elif action_key in {
                     "fx", "scratch", "disc_scratch", "scratch_burst",
                     "rewind", "backspin", "airhorn", "beat_drop", "clap",
@@ -111,6 +177,22 @@ class DJOrchestrator:
                         else action_key
                     )
                     await self.audio.play_fx(str(fx), float(payload.get("volume", 0.9) or 0.9))
+                elif action_key in {"play_on_today", "play_mix", "on_today", "play_today"}:
+                    self._last_on_today = await self.play_on_today()
+                elif action_key in {"export_mix", "export_on_today", "export"}:
+                    self._last_export = await self.export_on_today(payload)
+                elif action_key in {"refresh_on_today", "rebuild_on_today"}:
+                    self._last_on_today = await self.refresh_on_today()
+                elif action_key in {"guess_the_intro", "guess_intro", "play_guess_the_intro", "guess"}:
+                    await self.guess_the_intro()
+                elif action_key in {"guess_answer", "answer_guess", "guess_reply"}:
+                    await self.guess_answer(payload)
+                elif action_key in {"guess_stop", "stop_guess", "end_guess"}:
+                    await self.guess_stop()
+                elif action_key in {"guess_status", "guess_streak"}:
+                    self._guess_intro_status = await self.guess_status()
+                elif action_key in {"dedication", "time_capsule", "future_self", "on_air_dedication"}:
+                    await self.dedication(payload)
                 elif action_key in {"set_tempo", "set_speed", "set_bpm"}:
                     await self._set_tempo(payload)
                 elif action_key in {"match_tempo", "match_bpm", "match_next", "match_next_bpm"}:
@@ -142,6 +224,7 @@ class DJOrchestrator:
                     "user_name",
                     "persona",
                     "time_weather",
+                    "mood",
                     "output_sink",
                     "easyeffects_transition_preset",
                 )
@@ -183,6 +266,14 @@ class DJOrchestrator:
     async def _play_auto_fx(self, choices: list[str], volume: float = 0.7) -> None:
         if not self.auto_fx or self.dry_run or not choices:
             return
+        # Mood shapes FX frequency (never correctness): per-mood density 0..1.
+        density = self.mood_fx_density if self.mood_fx_density is not None else _MOOD_FX_DENSITY.get(self.mood, 0.8)
+        if density <= 0:
+            return
+        if density < 1.0:
+            import random
+            if random.random() >= density:
+                return
         name = self._pick_auto_fx(choices)
         if not name:
             return
@@ -312,6 +403,7 @@ class DJOrchestrator:
                     current_artist=artist,
                     vulgarity=self.settings.vulgarity,
                     lightness=self.settings.lightness,
+                    mood=self.mood,
                 )
                 if not self.dry_run:
                     await self.audio.broadcast_announcement(script)
@@ -319,10 +411,255 @@ class DJOrchestrator:
             elif action in {"un_duck", "panic", "panic_un_duck"}:
                 await self.audio.panic_un_duck()
                 self._cancel_mix()
+            elif action in {"dual_dj", "co_host", "cohost", "dual", "guest_dj"}:
+                await self.dual_dj_break()
             elif action in {"reroll_stinger", "skip_stinger"}:
                 self.audio.reroll_stinger()
         except Exception:
             LOGGER.exception("App action %s failed", action)
+
+    async def guess_the_intro(self) -> None:
+        """Feature 10 — Guess the Intro. Cue 3s; spoken guesses scored."""
+        from .guess_intro import pick_track, render_cue
+        state_dir = self.settings.state_dir
+        db_path = state_dir / "listening.db"
+        track = pick_track(db_path)
+        if track is None:
+            await self.audio.broadcast_announcement(
+                "No listening history yet, sir. Play a few tracks first, "
+                "then ask me to play Guess the Intro.")
+            self._guess_intro = {"active": False}
+            return
+        title = (track.get("title") or "").strip()
+        artist = (track.get("artist") or "").strip()
+        source = (track.get("source") or "").strip()
+        self._guess_intro = {
+            "active": True, "title": title, "artist": artist,
+            "source": source, "guess": "", "started": time.time(),
+        }
+        await self.audio.broadcast_announcement(
+            "Guess the Intro! First three seconds. Name the song or artist.")
+        rendered = await render_cue(track, Path("/tmp/guess_intro_cue.wav"))
+        if rendered is None:
+            await self.audio.broadcast_announcement(
+                "I can't render that intro right now. Skipping to another. "
+                "Say Guess the Intro again.")
+            self._guess_intro["active"] = False
+            return
+        path, cue_source = rendered
+        self._guess_intro["cue_source"] = cue_source
+        self._sync_control_state()
+        await self.audio.broadcast_rendered_announcement(
+            "Guess the Intro cue", path, notify=False)
+
+    async def guess_answer(self, payload: dict | None = None) -> None:
+        from .guess_intro import check_guess, reaction, record_round
+        if not self._guess_intro.get("active"):
+            await self.audio.broadcast_announcement(
+                "No Guess the Intro round is active. Say Guess the Intro to start.")
+            return
+        payload = payload or {}
+        guess = str(payload.get("guess") or payload.get("answer")
+                    or payload.get("text") or "").strip()
+        if not guess:
+            return
+        title = self._guess_intro.get("title", "")
+        artist = self._guess_intro.get("artist", "")
+        source = self._guess_intro.get("source", "")
+        correct = check_guess(title, artist, guess)
+        info = record_round(
+            self.settings.state_dir / "listening.db",
+            title=title, artist=artist, source=source, guess=guess, correct=correct,
+        )
+        line = reaction(correct, title, artist, guess, info)
+        self._guess_intro = {**self._guess_intro, "active": False,
+                             "last_correct": correct, "streak": info}
+        self._record_last_line("GUESS", line)
+        self._sync_control_state()
+        await self.audio.broadcast_announcement(line)
+
+    async def guess_stop(self) -> None:
+        self._guess_intro = {**self._guess_intro, "active": False}
+        self._sync_control_state()
+        await self.audio.broadcast_announcement("Guess the Intro off.")
+
+    async def guess_status(self) -> dict:
+        from .guess_intro import streak
+        st = streak(self.settings.state_dir / "listening.db")
+        return {"active": bool(self._guess_intro.get("active")), **st}
+
+    async def dedication(self, payload: dict | None = None) -> None:
+        """Feature 17 — scheduled future-self on-air dedication."""
+        payload = payload or {}
+        message = str(payload.get("message") or payload.get("body") or payload.get("text")
+                      or "").strip()
+        if not message:
+            return
+        message = " ".join(message.split())[:800]
+        title = str(payload.get("title") or "Time Capsule").strip()[:80]
+        source = str(payload.get("source") or "").strip()
+        user = self.settings.user_name or "Joseph"
+        source_prefix = "Time-capsule reminder." if source == "time_capsule" else "On-air dedication."
+        line = (
+            f"Silver Star Radio {source_prefix} "
+            f"A note for {user}: {message}"
+        )
+        self._record_last_line("DEDICATION", line)
+        await self.audio.broadcast_announcement(line)
+
+    async def dual_dj_break(self, payload: dict | None = None) -> None:
+        """Feature 9 — occasional named-guest break (DJ Ruby + guest voice)."""
+        from .dual_dj import last_guest_name, render_dual_break
+        payload = payload or {}
+        current = self.bridge.current_track
+        title = current[0] or ""
+        artist = current[1] or ""
+        prev = self.previous_track or ("", "")
+        up_next_title, up_next_artist = "", ""
+        try:
+            up_next = await self.bridge.get_up_next(title, artist)
+            if up_next:
+                up_next_title, up_next_artist = up_next.title, up_next.artist
+        except Exception:
+            pass
+        n = int(getattr(self, "_dual_dj_count", 0) or 0)
+        self._dual_dj_count = n + 1
+        topic = str(
+            payload.get("topic")
+            or payload.get("context_track")
+            or title
+            or "whatever naturally comes up"
+        )
+        context_bits = [
+            f"Current track: {title} — {artist}" if title else "No current track",
+            f"Previous track: {prev[0]} — {prev[1]}" if prev[0] else "",
+            f"Next track: {up_next_title} — {up_next_artist}" if up_next_title else "",
+        ]
+        out = await render_dual_break(
+            self.audio, topic,
+            context="\n".join(b for b in context_bits if b),
+            user_name=self.settings.user_name,
+        )
+        guest_name = last_guest_name()
+        spoken = f"Named-guest break: {guest_name}."
+        self._record_last_line("DUAL", spoken + " " + topic)
+
+        async def playerctl(*args: str) -> str:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "playerctl", *args,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=3)
+                return stdout.decode().strip() if proc.returncode == 0 else ""
+            except Exception:
+                return ""
+
+        paused_by_us = False
+        try:
+            import wave
+            with wave.open(str(out), "rb") as rendered:
+                duration = rendered.getnframes() / float(rendered.getframerate())
+        except Exception:
+            duration = 0.0
+
+        # Long guest breaks need breathing room; short breaks retain music ducking.
+        if duration > 30.0 and (await playerctl("status")).lower() == "playing":
+            await playerctl("pause")
+            # playerctl pause returns empty output on success; verify state.
+            paused_by_us = (await playerctl("status")).lower() == "paused"
+        try:
+            await self.audio.broadcast_rendered_announcement(
+                f"DJ Ruby + {guest_name} — {topic}", out)
+        finally:
+            if paused_by_us:
+                await playerctl("play")
+
+    async def peek_on_today(self) -> dict:
+        from .on_today import get_or_build, serialize
+        state_dir = self.settings.state_dir
+        mix = get_or_build(db_path=state_dir / "listening.db", state_dir=state_dir,
+                           mood=getattr(self, "mood", ""), rebuild=False)
+        out = serialize(mix)
+        out["display_rows"] = [t.display() for t in mix.tracks]
+        return out
+
+    async def play_on_today(self) -> dict:
+        """Play today's curated mix: Apple Music queue + YouTube streams."""
+        from .on_today import APPLE, YOUTUBE, get_or_build, serialize
+        from .yt_playback import YtTrack
+        state_dir = self.settings.state_dir
+        db_path = state_dir / "listening.db"
+        mix = get_or_build(db_path=db_path, state_dir=state_dir,
+                           mood=getattr(self, "mood", ""), rebuild=False)
+        tracks = []
+        for t in mix.tracks:
+            tracks.append({
+                "title": t.title, "artist": t.artist, "source": t.source,
+                "query": t.query, "origin": t.origin, "score": t.score,
+                "track_key": t.track_key,
+            })
+        apple_tracks = [t for t in tracks if (t["source"] or "").lower() in
+                        (APPLE, "apple", "apple_music", "musickit")]
+        apple_tracks = [t for t in apple_tracks if t.get("title") or t.get("query")]
+        youtube_tracks = []
+        for t in tracks:
+            if (t["source"] or "").lower() != YOUTUBE:
+                continue
+            youtube_tracks.append(YtTrack(
+                title=t.get("title", ""), artist=t.get("artist", ""),
+                query=t.get("query", "")))
+        # Apple Music via Firefox MusicKit bridge
+        apple_payload_tracks = [
+            {"title": t.get("title", ""), "artist": t.get("artist", ""),
+             "query": t.get("query", ""), "origin": t.get("origin", "")}
+            for t in apple_tracks
+        ]
+        sent = await self.bridge.send_to_browser({
+            "type": "play_mix",
+            "tracks": apple_payload_tracks,
+            "apple_tracks": apple_payload_tracks,
+            "station": self.settings.station_name,
+            "mix_day": mix.day,
+        })
+        # YouTube picks streamed through yt-dlp + mpv
+        yt_ok = await self._yt_playback.play(
+            youtube_tracks,
+            automix=bool(self.settings.automix_enabled),
+            crossfade=float(self.settings.automix_overlap_seconds or 5.0),
+        ) if youtube_tracks else True
+        # Requirement: DJ voice ducking + Automix active for mix playback.
+        self.apply_controls({"automix": True})
+        mix_json = serialize(mix)
+        mix_json["apple_track_count"] = len(apple_payload_tracks)
+        mix_json["youtube_track_count"] = len(youtube_tracks)
+        mix_json["apple_bridge_clients"] = sent
+        mix_json["youtube_ok"] = yt_ok
+        mix_json["mixed_source"] = bool(apple_payload_tracks and youtube_tracks)
+        return mix_json
+
+    async def export_on_today(self, payload: dict | None = None) -> dict:
+        """Render offline gapless or numbered ID3-tagged mix for car/iPod."""
+        from .offline_mix import export_mix
+        opts = payload or {}
+        mode = str(opts.get("mode") or "gapless")
+        fmt = str(opts.get("format") or opts.get("fmt") or "m4a").lower()
+        if fmt not in {"m4a", "mp3"}:
+            fmt = "m4a"
+        output = opts.get("output") or None
+        result = await export_mix(
+            orchestrator=self, mode=mode, fmt=fmt,
+            output_path=Path(output) if output else None,
+        )
+        return result
+
+    async def refresh_on_today(self) -> dict:
+        from .on_today import get_or_build, serialize
+        state_dir = self.settings.state_dir
+        mix = get_or_build(db_path=state_dir / "listening.db", state_dir=state_dir,
+                           mood=getattr(self, "mood", ""), rebuild=True)
+        return serialize(mix)
 
     def _record_last_line(self, trigger: str, script: str) -> None:
         self.bridge.last_trigger = trigger
@@ -332,8 +669,8 @@ class DJOrchestrator:
     def _phrase(self, name: str) -> str:
         line = self.phrases.pick(name)
         # Personalize station + user name in the phrase book.
-        line = line.replace("My Omarchy System", self.settings.station_name)
-        line = line.replace("User", self.settings.user_name)
+        line = line.replace("Silver Star Radio", self.settings.station_name)
+        line = line.replace("Joseph", self.settings.user_name)
         return line
 
     _PERSIST_KEYS = (
@@ -343,6 +680,7 @@ class DJOrchestrator:
         "automix_lowpass_hz", "duck_volume_percent", "dj_voice_gain",
         "stinger_mode", "stinger_every_n", "station_name", "user_name",
         "persona", "time_weather", "output_sink", "easyeffects_transition_preset",
+        "mood",
     )
 
     def _persist_controls(self) -> None:
@@ -367,6 +705,12 @@ class DJOrchestrator:
     def apply_controls(self, changes: dict) -> None:
         settings = self.settings
         notifications = self.audio.settings.notifications_enabled
+
+        if "mood" in changes and isinstance(changes["mood"], str):
+            mood = changes["mood"].strip().lower()
+            if mood in _MOOD_FX_DENSITY:
+                self.mood = mood
+                self._sync_control_state()
 
         if "automix" in changes and isinstance(changes["automix"], bool):
             settings = replace(settings, automix_enabled=changes["automix"])
@@ -450,6 +794,15 @@ class DJOrchestrator:
             "enabled": self.enabled,
             "automix": self.settings.automix_enabled,
             "auto_fx": self.auto_fx,
+            "mood": self.mood,
+            "on_today": self._last_on_today,
+            "export": self._last_export,
+            "guess_intro": {
+                "active": bool(self._guess_intro.get("active")),
+                "last_correct": self._guess_intro.get("last_correct"),
+                "streak": self._guess_intro.get("streak", {}),
+                "cue_source": self._guess_intro.get("cue_source", ""),
+            },
             "auto_tempo_match": self.auto_tempo_match,
             "taste": self.settings.taste_judgments,
             "notifications": self.audio.settings.notifications_enabled,
@@ -498,7 +851,7 @@ class DJOrchestrator:
             if not self.dry_run:
                 try:
                     await self.audio.broadcast_announcement(
-                        self._phrase("return")
+                        self._phrase("return") + _pick_callback("return")
                     )
                 except Exception:
                     LOGGER.exception("Could not play DJ Ruby's return line")
@@ -512,7 +865,7 @@ class DJOrchestrator:
             if not self.dry_run:
                 try:
                     await self.audio.broadcast_signoff(
-                        self._phrase("signoff")
+                        self._phrase("signoff") + _pick_callback("signoff")
                     )
                 except Exception:
                     LOGGER.exception("Could not play DJ Ruby's sign-off")
@@ -639,6 +992,10 @@ class DJOrchestrator:
     async def aclose(self) -> None:
         self._cancel_tail()
         self._cancel_mix()
+        try:
+            await self._yt_playback.stop()
+        except Exception:
+            pass
 
     async def run(self, events: asyncio.Queue[MprisEvent]) -> None:
         while True:
@@ -840,6 +1197,39 @@ class DJOrchestrator:
     ) -> None:
         next_title = up_next.title if up_next else ""
         next_artist = up_next.artist if up_next else ""
+
+        # Feature 7 — Vocal-Aware DJ Cue Detection: shift voiceover window.
+        try:
+            from .vocal_windows import vocal_aware_intro_delay, vocal_aware_outro_adjust
+            if event_type == "intro":
+                sample = os.environ.get("VOCAL_AWARE_SAMPLE", "1") != "0"
+                delay = await vocal_aware_intro_delay(
+                    position=event.position, duration=event.length, sample=sample)
+                if delay > 0:
+                    LOGGER.info("Vocal-aware intro shift +%.2fs", delay)
+                    await asyncio.sleep(min(delay, 4.0))
+            elif event_type == "outro":
+                pad = await vocal_aware_outro_adjust(event.remaining)
+                if pad > 0:
+                    await asyncio.sleep(min(pad, 1.0))
+        except Exception:
+            LOGGER.debug("vocal-aware window check failed", exc_info=True)
+
+        # Feature 9 — occasional dual-DJ co-host station breaks.
+        if event_type == "intro":
+            self._dual_dj_intro_count = int(getattr(self, "_dual_dj_intro_count", 0) or 0) + 1
+            if self._dual_dj_intro_count % 6 == 0:
+                try:
+                    await self.dual_dj_break({
+                        "context_track": event.title,
+                        "context_artist": event.artist,
+                        "next_title": next_title,
+                        "next_artist": next_artist,
+                    })
+                    return
+                except Exception:
+                    LOGGER.exception("Dual-DJ break failed; falling back to solo intro")
+
         try:
             info = await song_info(
                 self.brain.url,
@@ -858,9 +1248,10 @@ class DJOrchestrator:
                 previous_artist=previous_artist,
                 vulgarity=self.settings.vulgarity,
                 lightness=self.settings.lightness,
+                mood=self.mood,
                 say_name=info.say_name,
                 station_name=self.settings.station_name,
-                weather=(weather_text() if self.settings.time_weather else ""),
+                weather="",
                 time_weather=self.settings.time_weather,
                 allow_ollama=True,
                 user_name=self.settings.user_name,
@@ -897,7 +1288,8 @@ class DJOrchestrator:
         try:
             await self._play_auto_fx(self._pre_fx_choices(event_type), volume=0.68)
             await self.audio.broadcast_announcement(
-                script, use_transition_fx=(event_type == "outro")
+                apply_pronunciation(script, info, event.title, event.artist),
+                use_transition_fx=(event_type == "outro"),
             )
             await self._play_auto_fx(self._post_fx_choices(event_type), volume=0.72)
         except AudioEngineError as exc:
@@ -1002,6 +1394,7 @@ async def _run_daemon(
     orchestrator.watcher = watcher
     orchestrator._load_persisted_controls()
     bridge.set_control_handler(orchestrator.handle_control)
+    bridge.set_on_today_provider(orchestrator.peek_on_today)
 
     from src.levels import LevelSource
     levels = LevelSource()
@@ -1021,6 +1414,28 @@ async def _run_daemon(
     )
     stop_task = asyncio.create_task(stop_event.wait(), name="stop-wait")
 
+    # Feature: On Today — listening telemetry + morning scheduler
+    try:
+        from .listening import ListeningTracker
+        from .listening_scan import scan_loop
+        listening_db = settings.state_dir / "listening.db"
+        tracker = ListeningTracker(listening_db)
+        listening_task = asyncio.create_task(
+            scan_loop(bridge, tracker, stop_event), name="listening-scan"
+        )
+    except Exception:
+        LOGGER.exception("Listening telemetry failed to start")
+        listening_task = None
+    try:
+        from .on_today_sched import on_today_scheduler
+        mix_task = asyncio.create_task(
+            on_today_scheduler(settings, orchestrator, stop_event),
+            name="on-today-scheduler",
+        )
+    except Exception:
+        LOGGER.exception("On Today scheduler failed to start")
+        mix_task = None
+
     LOGGER.info(
         "DJ Ruby is live. Announcing every %d tracks; outro trigger %.0fs.",
         settings.announce_every_n_tracks,
@@ -1038,6 +1453,10 @@ async def _run_daemon(
         LOGGER.info("Dry run: no Piper synthesis, ducking, or playback will occur.")
 
     tasks = {bridge_task, watch_task, orchestrator_task, stop_task}
+    if listening_task is not None:
+        tasks.add(listening_task)
+    if mix_task is not None:
+        tasks.add(mix_task)
     try:
         done, pending = await asyncio.wait(
             tasks, return_when=asyncio.FIRST_COMPLETED
@@ -1163,7 +1582,10 @@ def weather_text() -> str:
                 ["omarchy-weather-status"], capture_output=True, text=True, timeout=3, check=False,
             )
             if proc.returncode == 0:
-                return " ".join(proc.stdout.split())[:200]
+                # Keep weather itself; do not repeatedly reveal city/state.
+                raw = " ".join(proc.stdout.split())
+                parts = raw.split("·", 1)
+                return (parts[1] if len(parts) == 2 else raw).strip()[:160]
     except Exception:
         pass
     return ""

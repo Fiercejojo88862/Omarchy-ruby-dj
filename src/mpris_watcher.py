@@ -339,18 +339,16 @@ class MprisWatcher:
         status, title, artist, album, position, length = (
             field.strip() for field in fields[:6]
         )
-        position_seconds = self._number(position)
+        # playerctl's `{{position}}` in `metadata` output is already microseconds
+        # (unlike the separate `playerctl position` command, which prints seconds).
+        position_micros = self._number(position)
         return _Snapshot(
             player=player,
             status=status or "Stopped",
             title=title,
             artist=artist,
             album=album,
-            position_us=(
-                position_seconds * 1_000_000.0
-                if position_seconds is not None
-                else None
-            ),
+            position_us=position_micros,
             length_us=self._number(length),
             source="mpris",
         )

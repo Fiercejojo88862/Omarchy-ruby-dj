@@ -45,6 +45,9 @@ class Backend : public QObject
     Q_PROPERTY(QString lastTrigger READ lastTrigger NOTIFY stateChanged)
     Q_PROPERTY(QString bridgeSource READ bridgeSource NOTIFY stateChanged)
     Q_PROPERTY(QString brainMode READ brainMode NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList onToday READ onToday NOTIFY onTodayChanged)
+    Q_PROPERTY(QString onTodayStatus READ onTodayStatus NOTIFY onTodayChanged)
+    Q_PROPERTY(QString exportStatus READ exportStatus NOTIFY onTodayChanged)
     Q_PROPERTY(QString bridgeSourceBadge READ bridgeSource NOTIFY stateChanged)
     Q_PROPERTY(bool networkConnected READ networkConnected NOTIFY stateChanged)
     Q_PROPERTY(QString title READ title NOTIFY stateChanged)
@@ -91,6 +94,9 @@ public:
     QString lastTrigger() const { return m_lastTrigger; }
     QString bridgeSource() const { return m_bridgeSource; }
     QString brainMode() const { return m_brainMode; }
+    QVariantList onToday() const { return m_onToday; }
+    QString onTodayStatus() const { return m_onTodayStatus; }
+    QString exportStatus() const { return m_exportStatus; }
     bool networkConnected() const { return m_networkConnected; }
     QString title() const { return m_title; }
     QString artist() const { return m_artist; }
@@ -124,6 +130,7 @@ public:
     Q_INVOKABLE void setUserName(const QString &name);
     Q_INVOKABLE void setStationName(const QString &name);
     Q_INVOKABLE void mixTwo();
+    Q_INVOKABLE void remix();
     Q_INVOKABLE void setMixSongA(const QString &v);
     Q_INVOKABLE void setMixSongB(const QString &v);
     Q_INVOKABLE void setMixFileA(const QString &v);
@@ -138,9 +145,13 @@ public:
     Q_INVOKABLE void testVoice();
     Q_INVOKABLE void roastTrack();
     Q_INVOKABLE void speakNow();
+    Q_INVOKABLE void refreshOnToday();
+    Q_INVOKABLE void playOnToday();
+    Q_INVOKABLE void exportOnToday();
 
 signals:
     void stateChanged();
+    void onTodayChanged();
     void levelsChanged();
 
 private:
@@ -171,7 +182,7 @@ private:
     int m_automixLowpass = 1200;
     int m_duckPercent = 25;
     QString m_lastLine;
-    QString m_userName = QStringLiteral("User");
+    QString m_userName = QStringLiteral("Joseph");
     QString m_stationName;
     QString m_mixSongA;
     QString m_mixSongB;
@@ -184,6 +195,9 @@ private:
     QString m_lastTrigger;
     QString m_bridgeSource;
     QString m_brainMode = QStringLiteral("unknown");
+    QVariantList m_onToday;
+    QString m_onTodayStatus;
+    QString m_exportStatus;
     bool m_networkConnected = false;
     QString m_title;
     QString m_artist;

@@ -80,11 +80,15 @@ class BrowserBridge:
         self.last_trigger: str = ""
         self.current_track: tuple[str, str] = ("", "")
         self._control_handler: Any = None
+        self._on_today_provider: Any = None
         self.level_source: Any = None      # src.levels.LevelSource
         self._speaking_fn: Any = None      # callable -> bool
 
     def set_control_handler(self, handler: Any) -> None:
         self._control_handler = handler
+
+    def set_on_today_provider(self, provider: Any) -> None:
+        self._on_today_provider = provider
 
     def set_level_source(self, source: Any, speaking_fn: Any) -> None:
         self.level_source = source
@@ -98,6 +102,7 @@ class BrowserBridge:
         app.router.add_route("OPTIONS", "/state", self._handle_options)
         app.router.add_get("/health", self._handle_health)
         app.router.add_get("/status", self._handle_status)
+        app.router.add_get("/on_today", self._handle_on_today)
         app.router.add_get("/sinks", self._handle_sinks)
         app.router.add_get("/levels", self._handle_levels)
         app.router.add_get("/easyeffects", self._handle_easyeffects)
@@ -260,6 +265,16 @@ class BrowserBridge:
             presets = []
         return presets
 
+    async def _handle_on_today(self, request: web.Request) -> web.Response:
+        mix: dict = {}
+        if callable(self._on_today_provider):
+            try:
+                result = await self._on_today_provider()
+                mix = result if isinstance(result, dict) else {}
+            except Exception:
+                LOGGER.exception("on_today provider failed")
+        return web.json_response({"ok": True, "mix": mix}, headers=_CORS_HEADERS)
+
     async def _handle_control(self, request: web.Request) -> web.Response:
         try:
             raw = await request.text()
@@ -382,6 +397,12 @@ class BrowserBridge:
             await self._store_playback_state(message)
         elif message_type == "queue_update":
             await self._store_queue_update(message)
+        elif message_type in {"search_play", "queue_mix"}:
+            # Ruby voice -> Firefox MusicKit bridge. Never invent telemetry.
+            await self.send_to_browser(message)
+        elif message_type == "trigger_intro":
+            if callable(self._control_handler):
+                await self._control_handler({"action": "speak", "source": "ruby_voice"})
 
     async def _store_playback_state(self, message: dict[str, Any]) -> None:
         title = self._clean_field(message.get("title"), 300)

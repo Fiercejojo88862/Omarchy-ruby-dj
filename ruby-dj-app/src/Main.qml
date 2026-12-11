@@ -108,12 +108,25 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Label { text: qsTr("Your name"); color: "#9aa3ad"; Layout.preferredWidth: 90 }
-                TextField { Layout.fillWidth: true; text: backend.userName; onEditingFinished: backend.setUserName(text); enabled: backend.online; placeholderText: qsTr("User") }
+                TextField { Layout.fillWidth: true; text: backend.userName; onEditingFinished: backend.setUserName(text); enabled: backend.online; placeholderText: qsTr("Joseph") }
             }
             RowLayout {
                 Layout.fillWidth: true
                 Label { text: qsTr("Station name"); color: "#9aa3ad"; Layout.preferredWidth: 90 }
-                TextField { Layout.fillWidth: true; text: backend.stationName; onEditingFinished: backend.setStationName(text); enabled: backend.online; placeholderText: qsTr("My Omarchy System") }
+                TextField {
+                    id: stationNameField
+                    Layout.fillWidth: true
+                    enabled: backend.online
+                    placeholderText: qsTr("Silver Star Radio")
+                    onEditingFinished: backend.setStationName(text)
+                }
+                Binding {
+                    target: stationNameField
+                    property: "text"
+                    value: backend.stationName
+                    when: !stationNameField.activeFocus
+                    restoreMode: Binding.RestoreNone
+                }
             }
 
             // Output + transition (real dropdowns from the daemon)
@@ -139,6 +152,44 @@ ApplicationWindow {
                 }
             }
 
+            // On Today — daily personalized mix
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 5
+                Component.onCompleted: backend.refreshOnToday()
+                RowLayout { Layout.fillWidth: true
+                    Label { text: qsTr("On Today"); color: "#e0115f"; font.bold: true }
+                    Label { text: backend.onTodayStatus; color: "#9aa3ad"; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
+                    DjButton { text: qsTr("Refresh"); onClicked: backend.refreshOnToday(); enabled: backend.online }
+                }
+                ListView {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(300, contentHeight + 4)
+                    clip: true
+                    spacing: 2
+                    model: backend.onToday
+                    delegate: Rectangle {
+                        width: ListView.view.width
+                        implicitHeight: rowCol.implicitHeight + 8
+                        radius: 5; color: "#1a1f25"
+                        ColumnLayout { id: rowCol; anchors.fill: parent; anchors.margins: 4; spacing: 1
+                            RowLayout { Layout.fillWidth: true
+                                Label { text: (modelData.display || ""); color: "#cdd3da"; Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: 11 }
+                                Rectangle { radius: 3; color: modelData.sourceBadge === "YouTube" ? "#b91c1c" : "#e0115f"
+                                    implicitWidth: badgeText.implicitWidth + 8; implicitHeight: badgeText.implicitHeight + 4
+                                    Label { id: badgeText; anchors.centerIn: parent; text: modelData.sourceBadge || "Apple Music"; color: "white"; font.pixelSize: 9 }
+                                }
+                            }
+                            Label { text: modelData.origin || ""; color: "#6b7480"; font.pixelSize: 9 }
+                        }
+                    }
+                }
+                RowLayout { Layout.fillWidth: true; spacing: 6
+                    DjButton { text: qsTr("Play Mix"); Layout.fillWidth: true; accent: "#e0115f"; enabled: backend.online; onClicked: backend.playOnToday() }
+                    DjButton { text: qsTr("Export Mix"); Layout.fillWidth: true; accent: "#0ea5a4"; enabled: backend.online; onClicked: backend.exportOnToday() }
+                }
+                Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: "#6b7480"; font.pixelSize: 10; text: backend.exportStatus }
+            }
+
             // Mix two songs of choice (needs readable audio files; DRM streams can't be mixed)
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 4
@@ -153,6 +204,7 @@ ApplicationWindow {
                     TextField { Layout.fillWidth: true; placeholderText: qsTr("audio file"); onEditingFinished: backend.setMixFileB(text) }
                 }
                 DjButton { Layout.fillWidth: true; text: qsTr("Mix These Two Songs"); accent: "#0ea5a4"; enabled: backend.online; onClicked: backend.mixTwo() }
+                DjButton { Layout.fillWidth: true; text: qsTr("Render Remix Versions"); accent: "#8b5cf6"; enabled: backend.online; onClicked: backend.remix() }
             }
 
             // Ruby runs DJ effects + tempo herself; no per-effect buttons.
