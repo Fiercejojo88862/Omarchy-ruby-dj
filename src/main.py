@@ -179,6 +179,27 @@ class DJOrchestrator:
                         source, payload.get("output_dir") or None,
                     )
                     self._record_last_line("REMIX", f"Rendered {len(outputs)} remix versions")
+                elif action_key in {"josephs_am_autofade", "am_autofade", "autofade", "am_auto_fade"}:
+                    from .josephs_am_autofade import render_josephs_am_autofade, AmAutofadeOptions
+                    raw_sources = payload.get("sources") or payload.get("source_files") or payload.get("audio") or []
+                    if isinstance(raw_sources, str):
+                        raw_sources = [raw_sources]
+                    raw_sources = [str(s) for s in raw_sources if str(s).strip()]
+                    if not raw_sources:
+                        raise ValueError("Josephs AM Autofade needs local/licensed source audio files")
+                    output = payload.get("output") or payload.get("output_path")
+                    if not output:
+                        output_dir = Path(payload.get("output_dir") or (Path.home() / "Music" / "DJ Ruby" / "Autofade"))
+                        output = output_dir / "josephs_am_autofade.m4a"
+                    opts = AmAutofadeOptions(
+                        overlap_seconds=float(payload.get("overlap_seconds") or payload.get("overlap") or 5.0),
+                        silence_trim=payload.get("silence_trim", True) is not False,
+                        tempo_match=payload.get("tempo_match", True) is not False,
+                        equal_power=payload.get("equal_power", True) is not False,
+                        adaptive_overlap=payload.get("adaptive_overlap", True) is not False,
+                    )
+                    report = await render_josephs_am_autofade(raw_sources, output, opts)
+                    self._record_last_line("JOSEPHS AM AUTOFADE", f"Rendered {report.output}")
                 elif action_key in {
                     "fx", "scratch", "disc_scratch", "scratch_burst",
                     "rewind", "backspin", "airhorn", "beat_drop", "clap",

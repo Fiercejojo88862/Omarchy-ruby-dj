@@ -311,7 +311,10 @@ def estimate_bpm_from_wav(path: str, sample_rate: int = 48000) -> int | None:
     env = []
     prev = np.abs(np.fft.rfft(samples[:window]))
     for start in range(window, len(samples) - hop, hop):
-        cur = np.abs(np.fft.rfft(samples[start : start + window]))
+        segment = samples[start : start + window]
+        if len(segment) < window:
+            segment = np.pad(segment, (0, window - len(segment)))
+        cur = np.abs(np.fft.rfft(segment))
         diff = cur - prev
         env.append(float(np.maximum(diff, 0).sum()))
         prev = cur

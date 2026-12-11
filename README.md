@@ -111,7 +111,45 @@ The `enabled` flag in `/status` and `/health` matches the bar icon.
   each track change (and her verdict on the previous suggestion comes first).
 - Live controls `suggestion_mode`; snapshot echo `suggestion_mode`.
 
+## Josephs AM Autofade
+
+**Full-song offline renderer** ("Apple-Music-style" but builds what the live
+overlay can't). Render a complete seamlessly blended output from **local or
+licensed audio**; nothing is invented; **Apple Music DRM can't be rendered**.
+
+- **CLI:** `python -m src.josephs_am_autofade a.m4a b.m4a c.m4a out.m4a`
+  (`--overlap`, `--no-silence-trim`, `--no-tempo-match`; output `.m4a`/`.mp3`;
+  unreadable + unsupported + empty files are **skipped with reasons**, never
+  replaced).
+- **API:** `render_josephs_am_autofade(sources, output, AmAutofadeOptions(...))`.
+- **DJ app button `Josephs AM Autofade`:** renders `Mix A` + `Mix B` local
+  files (accepts any mix of `AUDIO_EXTENSIONS`); control action
+  `josephs_am_autofade` with `sources`, `output`, `overlap_seconds`,
+  `silence_trim`, `tempo_match`, `equal_power`, `adaptive_overlap`.
+- **What it adds over live Automix:**
+  - per-track **leading + trailing silence trim** + live `automix_silence_trim`;
+  - **true full-song equal-power crossfades** at boundaries
+    (`acrossfade c1=qsin c2=iqsin`; `equal_power`); not limited to a
+    pre-captured N-second tail;
+  - **safe boundary splicing** at trimmed song edges; conservative overlap
+    clamping to per-side duration; per-boundary **adaptive overlap**
+    (BPM-derived phrase length when tempo known, else `overlap_seconds`;
+    clamped; `overlap_seconds`, default 5).
+  - **BPM detection per track** (local onset estimate; `None` when unknown;
+    can misread rhythmless audio; no external invention); optional **tempo
+    match** towards median BPM; `atempo`, pitch-preserving, rate clamped
+    0.75–1.5; per-track skipped when BPM unknown.
+- **Still not possible:** extracting DRM Apple Music audio; mid-song phrase
+  scanning/splicing at lyric boundaries; choosing exact vocal-safe splice
+  points without honest analysis; making a source louder without re-mixing;
+  playing output back; true real-time blend inside Sidra. We do **not** call
+  anything vocal-scanned; vocal-aware live mode only checks intro/outro
+  energy windows. Underlying sources must already exist locally.
+
 ## Automix
+
+DJ Ruby live-stream overlay: recorder tail + incoming + equal-power + trim.
+(See `Josephs AM Autofade` above for full-song rendering.)
 
 `AUTOMIX_ENABLED=true` (default). At the end of every track she records the
 last `AUTOMIX_TAIL_SECONDS` (6 s) of the outgoing audio from Firefox's sink,

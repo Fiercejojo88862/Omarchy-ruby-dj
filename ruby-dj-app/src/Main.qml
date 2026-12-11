@@ -205,6 +205,7 @@ ApplicationWindow {
                 }
                 DjButton { Layout.fillWidth: true; text: qsTr("Mix These Two Songs"); accent: "#0ea5a4"; enabled: backend.online; onClicked: backend.mixTwo() }
                 DjButton { Layout.fillWidth: true; text: qsTr("Render Remix Versions"); accent: "#8b5cf6"; enabled: backend.online; onClicked: backend.remix() }
+                DjButton { Layout.fillWidth: true; text: qsTr("Josephs AM Autofade"); accent: "#e0115f"; sparkle: "#ffd166"; enabled: backend.online; onClicked: backend.amAutofade() }
             }
 
             // Ruby runs DJ effects + tempo herself; no per-effect buttons.

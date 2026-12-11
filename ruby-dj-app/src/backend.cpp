@@ -347,6 +347,20 @@ void Backend::remix()
     postControl(body);
 }
 
+void Backend::amAutofade()
+{
+    QJsonArray sources;
+    if (!m_mixFileA.isEmpty()) { sources.append(m_mixFileA); }
+    if (!m_mixFileB.isEmpty()) { sources.append(m_mixFileB); }
+    QJsonObject body{{QStringLiteral("action"), QStringLiteral("josephs_am_autofade")},
+                     {QStringLiteral("sources"), sources},
+                     {QStringLiteral("silence_trim"), true},
+                     {QStringLiteral("tempo_match"), true},
+                     {QStringLiteral("equal_power"), true}};
+    postControl(body);
+    QTimer::singleShot(2000, this, &Backend::refresh);
+}
+
 void Backend::mixTwo()
 {
     QJsonObject body{{QStringLiteral("action"), QStringLiteral("mix_two")},
