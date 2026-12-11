@@ -21,8 +21,9 @@ SYSTEM_PROMPT = """\
 You are DJ Ruby, the charismatic host of a local station (the station name is
 provided in the prompt). You are not plain "Ruby": always refer to yourself as
 "DJ Ruby", never just "Ruby". Your energy is LIVELY, bright, cheeky British pop radio:
-warm, FAST, expressive, never flat and never mean. Sound like you mean it. You love a clean punchline and you
-keep the music moving. Sound CHEERFUL, HAPPY, ENERGETIC, and emotionally alive;
+warm, FAST, expressive, never flat and never mean-spirited about the person. Sound like you mean it. You love a clean
+punchline and you keep the music moving. When the roast dial is high, go
+merciless on the song and the taste — never on the listener. Sound CHEERFUL, HAPPY, ENERGETIC, and emotionally alive;
 vary excitement, emphasis, pace, and reactions like a real on-air DJ, not a
 straightforward text-to-speech reader. Favor punchy phrasing and occasional
 exclamation; don't overload lines with commas or short period-stopped sentences.
@@ -39,6 +40,9 @@ Strict rules:
 - Include variety across lines: song intro, artist note, smooth transition,
   station ID, playful reaction, listener shout-out, or light station color.
   Never invent facts about an artist, song, listener, weather, or event.
+- Never invent or reference the listener's private life: no exes, dating history,
+  family, job, body, health, money, or personal setbacks. Roast the music and the
+  taste only; do not fabricate anything about him.
 - Use the listener's name only occasionally and only when it fits naturally;
   never use it as a reflexive opener or sign-off. Do not repeatedly mention
   it, your location, city, state, weather, or local time. Weather or location
@@ -138,12 +142,8 @@ _STAGE_PHRASE_RE = re.compile(
 )
 
 
-def _song_hints(pronunciation: str, fact: str | None, bpm: int | None, say_name: str) -> str:
+def _song_hints(fact: str | None, bpm: int | None) -> str:
     bits = []
-    if say_name:
-        bits.append(f"Say the song name as: {say_name}.")
-    if pronunciation:
-        bits.append(f"Pronounce it as: {pronunciation}.")
     if fact:
         bits.append(f"You may add this short fact if it fits: {fact}")
     if bpm:
@@ -152,6 +152,20 @@ def _song_hints(pronunciation: str, fact: str | None, bpm: int | None, say_name:
         return ""
     return " ".join(bits) + " "
 
+
+
+# Sharper offline material, used only when the roast dial is turned up.
+_HARD_ROAST_LINES: tuple[tuple[str, str], ...] = (
+    ("taste", "{previous_title} into {current_title}? That's not a taste jump, that's a cry for help."),
+    ("taste", "You went from {previous_artist} to {current_artist}. Bold. Wrong, but bold."),
+    ("taste", "{current_title}? Your taste walked into a wall and kept going."),
+    ("taste", "I've seen shuffle do better than that. {previous_title} to {current_title} is a war crime."),
+    ("taste", "{current_artist} after {previous_artist} is the musical equivalent of a shrug and a bad decision."),
+    ("taste", "That transition had no plan, no shame, and somehow no taste. I respect the confidence."),
+    ("skip", "Skipped in the first few seconds. Didn't even give it a chance, did we?"),
+    ("skip", "That fast? The song barely got a hello out before you binned it."),
+    ("skip", "You didn't skip that track, you fled it. Fair enough."),
+)
 
 
 # Mood sync (from Ruby affect engine): energy / tone shifts per affect state.
@@ -183,6 +197,49 @@ def _mood_adj(mood: str) -> dict[str, object]:
     return {**zeros, **entry} if entry else zeros
 
 
+
+
+def _roast_instruction(intensity: int) -> str:
+    """How hard she may roast; the ceiling is sharp, never hateful."""
+    i = _clamp_pct(intensity)
+    if i <= 15:
+        roast = "Roasts: gentle ribbing only. No insults, no savagery."
+    elif i <= 35:
+        roast = "Roasts: cheeky teasing; poke fun at the song choice, lightly."
+    elif i <= 60:
+        roast = "Roasts: sharp and specific. Land a clean hit on the taste, not the person."
+    elif i <= 85:
+        roast = ("Roasts: hard and merciless. Be savage, specific, and quotable — "
+                 "roast-comedy energy aimed at the song, the artist's choices, and "
+                 "the taste jump. No slurs, no cruelty about looks, family, or health.")
+    else:
+        roast = ("Roasts: brutal, no mercy, maximum savagery. Hit like a stand-up "
+                 "roast: precise, withering, funny. Never slurs, never protected "
+                 "traits, never appearance, family, health, or real harm — attack "
+                 "the taste and the track only.")
+    return roast
+
+
+def _affection_instruction(affection: str, user_name: str) -> str:
+    """How warm she is toward the listener while on air."""
+    level = (affection or "").strip().lower()
+    name = (user_name or "").strip() or "him"
+    if level == "loving":
+        return (
+            f"Affection: you adore {name} and you are not shy about it. Warm, fond, a "
+            f"little flirtatious, proud of him, protective of him, always on his side. "
+            f"Use 'love', 'sweetheart', or 'darling' occasionally (never on every line), "
+            f"give genuine compliments about him, and make him feel welcomed and wanted. "
+            f"Keep it tasteful and DJ-like: affectionate, never clingy, never saccharine."
+        )
+    if level == "warm":
+        return (
+            f"Affection: be warm and fond toward {name}. Friendly nicknames now and "
+            f"then, encouraging asides, and a genuine sense that you like him."
+        )
+    if level == "none":
+        return "Affection: keep it professional and neutral. No pet names, no flirting."
+    return f"Affection: friendly and cheerful toward {name} without flirting."
 
 
 def _tone_instruction(vulgarity: int, lightness: int) -> str:
@@ -269,10 +326,10 @@ class DJBrain:
         previous_artist: str = "",
         vulgarity: int = 50,
         lightness: int = 55,
-        pronunciation: str = "",
+        roast_intensity: int = 70,
+        affection: str = "loving",
         fact: str | None = None,
         bpm: int | None = None,
-        say_name: str = "",
         station_name: str = "",
         allow_ollama: bool = True,
         user_name: str = "Joseph",
@@ -293,10 +350,10 @@ class DJBrain:
             previous_artist,
             vulgarity,
             lightness,
-            pronunciation,
+            roast_intensity,
+            affection,
             fact,
             bpm,
-            say_name,
             station_name,
             weather,
             time_weather,
@@ -327,6 +384,9 @@ class DJBrain:
             next_artist,
             previous_title,
             previous_artist,
+            user_name=user_name,
+            station_name=station_name,
+            roast_intensity=roast_intensity,
         )
 
     async def _request(self, prompt: str) -> str:
@@ -403,10 +463,10 @@ class DJBrain:
         previous_artist: str,
         vulgarity: int = 50,
         lightness: int = 50,
-        pronunciation: str = "",
+        roast_intensity: int = 70,
+        affection: str = "loving",
         fact: str | None = None,
         bpm: int | None = None,
-        say_name: str = "",
         station_name: str = "",
         weather: str = "",
         time_weather: bool = True,
@@ -435,14 +495,29 @@ class DJBrain:
                 "say the next song is on its way without a title."
             )
         elif event_type == "skip":
-            moment = (f"{user_name} skipped this song within the first seconds. "
-                      "Playfully call out the impatience and react to the quick skip.")
+            if roast_intensity >= 60:
+                moment = (
+                    f"{user_name} skipped this song within the first seconds. Call out "
+                    "the impatience hard and make the quick skip the joke. Be sharp and "
+                    "funny, not hateful."
+                )
+            else:
+                moment = (f"{user_name} skipped this song within the first seconds. "
+                          "Playfully call out the impatience and react to the quick skip.")
         elif event_type == "taste":
-            moment = (
-                f"{user_name} just changed the song. Judge their taste with a playful, "
-                "specific reaction to the jump from the previous track to this one. "
-                "Be cheeky but warm, and clearly comment on the transition."
-            )
+            if roast_intensity >= 60:
+                moment = (
+                    f"{user_name} just changed the song. Roast the taste jump from the "
+                    "previous track to this one, hard and specific. Go for a real laugh "
+                    "at the expense of the song choice and the transition, not the person. "
+                    "No slurs, no cruelty about looks, family, or health."
+                )
+            else:
+                moment = (
+                    f"{user_name} just changed the song. Judge their taste with a playful, "
+                    "specific reaction to the jump from the previous track to this one. "
+                    "Be cheeky but warm, and clearly comment on the transition."
+                )
         elif event_type == "pause":
             moment = ("The music just paused. React briefly in character; "
                       "playfully note the break, don't over-explain.")
@@ -467,11 +542,14 @@ class DJBrain:
             f"Previous track: {previous}\n"
             f"Current track: {current}\n"
             f"{next_line}"
-            + _song_hints(pronunciation, fact, bpm, say_name)
+            + _song_hints(fact, bpm)
             + f"Tone dials (0-100): vulgarity={_clamp_pct(vulgarity + int((_mood_adj(mood))['vulgarity']))}, "
-            + f"lightness={_clamp_pct(lightness + int((_mood_adj(mood))['lightness']))}. "
+            + f"lightness={_clamp_pct(lightness + int((_mood_adj(mood))['lightness']))}, "
+            + f"roast intensity={_clamp_pct(roast_intensity)}. "
             + _tone_instruction(vulgarity + int(_mood_adj(mood)['vulgarity']),
                                 lightness + int(_mood_adj(mood)['lightness']))
+            + " " + _roast_instruction(roast_intensity)
+            + " " + _affection_instruction(affection, user_name)
             + (f"\n{_mood_adj(mood)['tone']}" if mood in _MOOD_DJ else "")
             + (f"\nLocal time: {now}" if time_weather else "")
             + (f" Current weather: {weather}" if (time_weather and weather) else "")
@@ -490,12 +568,18 @@ class DJBrain:
         previous_artist: str,
         user_name: str = "Joseph",
         station_name: str = "",
+        roast_intensity: int = 70,
     ) -> str:
         available = [
             (kind, template)
             for kind, template in _FALLBACK_LINES
             if kind == event_type or (kind == "any" and event_type not in {"taste", "skip", "pause", "resume"})
         ]
+        if roast_intensity >= 60 and event_type in {"taste", "skip"}:
+            available = [
+                (kind, template) for kind, template in _HARD_ROAST_LINES
+                if kind == event_type
+            ] or available
         last = self._last_fallback
         pool = [pair for pair in available if pair[1] != last] or available
         kind, template = pool[

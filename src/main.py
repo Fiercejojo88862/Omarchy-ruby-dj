@@ -210,6 +210,8 @@ class DJOrchestrator:
                     "announce_every_n_tracks",
                     "vulgarity",
                     "lightness",
+                    "roast_intensity",
+                    "affection",
                     "outro_seconds",
                     "taste_cooldown_seconds",
                     "automix_tail_seconds",
@@ -675,7 +677,8 @@ class DJOrchestrator:
 
     _PERSIST_KEYS = (
         "automix", "auto_fx", "auto_tempo_match", "taste", "notifications", "announce_every_n_tracks",
-        "vulgarity", "lightness", "outro_seconds", "taste_cooldown_seconds",
+        "vulgarity", "lightness", "roast_intensity", "affection",
+        "outro_seconds", "taste_cooldown_seconds",
         "automix_tail_seconds", "automix_overlap_seconds", "automix_level_percent",
         "automix_lowpass_hz", "duck_volume_percent", "dj_voice_gain",
         "stinger_mode", "stinger_every_n", "station_name", "user_name",
@@ -733,13 +736,18 @@ class DJOrchestrator:
             if every >= 1:
                 settings = replace(settings, announce_every_n_tracks=every)
 
-        for key in ("vulgarity", "lightness"):
+        for key in ("vulgarity", "lightness", "roast_intensity"):
             if key in changes:
                 try:
                     val = max(0, min(100, int(changes[key])))
                 except (TypeError, ValueError):
                     continue
                 settings = replace(settings, **{key: val})
+
+        if "affection" in changes and isinstance(changes["affection"], str):
+            level = changes["affection"].strip().lower()
+            if level in {"none", "friendly", "warm", "loving"}:
+                settings = replace(settings, affection=level)
 
         for skey in ("stinger_mode", "station_name", "user_name", "persona", "output_sink", "easyeffects_transition_preset"):
             if skey in changes and isinstance(changes[skey], str):
@@ -809,6 +817,8 @@ class DJOrchestrator:
             "announce_every_n_tracks": self.settings.announce_every_n_tracks,
             "vulgarity": self.settings.vulgarity,
             "lightness": self.settings.lightness,
+            "roast_intensity": self.settings.roast_intensity,
+            "affection": self.settings.affection,
             "outro_seconds": self.settings.outro_trigger_seconds,
             "taste_cooldown_seconds": self.settings.taste_cooldown_seconds,
             "automix_tail_seconds": self.settings.automix_tail_seconds,
@@ -1248,14 +1258,14 @@ class DJOrchestrator:
                 previous_artist=previous_artist,
                 vulgarity=self.settings.vulgarity,
                 lightness=self.settings.lightness,
+                roast_intensity=self.settings.roast_intensity,
+                affection=self.settings.affection,
                 mood=self.mood,
-                say_name=info.say_name,
                 station_name=self.settings.station_name,
                 weather="",
                 time_weather=self.settings.time_weather,
                 allow_ollama=True,
                 user_name=self.settings.user_name,
-                pronunciation=info.pronunciation,
                 fact=info.fact,
                 bpm=info.bpm,
             )
@@ -1288,8 +1298,11 @@ class DJOrchestrator:
         try:
             await self._play_auto_fx(self._pre_fx_choices(event_type), volume=0.68)
             await self.audio.broadcast_announcement(
-                apply_pronunciation(script, info, event.title, event.artist),
+                apply_pronunciation(
+                    script, event.title, event.artist, next_title, next_artist,
+                ),
                 use_transition_fx=(event_type == "outro"),
+                display_text=script,
             )
             await self._play_auto_fx(self._post_fx_choices(event_type), volume=0.72)
         except AudioEngineError as exc:

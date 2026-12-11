@@ -311,6 +311,25 @@ ApplicationWindow {
                 Slider { from: 0; to: 100; value: backend.vulgarity; onMoved: backend.setVulgarity(value); enabled: backend.online; Layout.fillWidth: true }
                 Label { text: qsTr("Lightness: %1").arg(backend.lightness); color: "#9aa3ad" }
                 Slider { from: 0; to: 100; value: backend.lightness; onMoved: backend.setLightness(value); enabled: backend.online; Layout.fillWidth: true }
+                Label {
+                    text: backend.roastIntensity >= 86 ? qsTr("Roast intensity: %1 (brutal)").arg(backend.roastIntensity)
+                        : backend.roastIntensity >= 61 ? qsTr("Roast intensity: %1 (savage)").arg(backend.roastIntensity)
+                        : backend.roastIntensity >= 36 ? qsTr("Roast intensity: %1 (sharp)").arg(backend.roastIntensity)
+                        : qsTr("Roast intensity: %1 (gentle)").arg(backend.roastIntensity)
+                    color: "#9aa3ad"
+                }
+                Slider { from: 0; to: 100; value: backend.roastIntensity; onMoved: backend.setRoastIntensity(value); enabled: backend.online; Layout.fillWidth: true }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: qsTr("Affection"); color: "#9aa3ad"; Layout.preferredWidth: 90 }
+                    ComboBox {
+                        Layout.fillWidth: true
+                        model: ["none", "friendly", "warm", "loving"]
+                        currentIndex: Math.max(0, model.indexOf(backend.affection))
+                        onActivated: (i) => backend.setAffection(model[i])
+                        enabled: backend.online
+                    }
+                }
             }
 
             Label {

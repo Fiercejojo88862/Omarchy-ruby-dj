@@ -1,9 +1,12 @@
 """Song name pronunciation + history + BPM.
 
 The on-board AI (Ollama) is asked, strictly, to return a clean spoken title,
-a correct pronunciation guide, a short verified-sounding fun fact, and an
-estimated tempo. When Ollama isn't reachable or has no model, we fall back to
-the raw title and mark unknowns honestly — we never invent facts or a BPM.
+a short verified-sounding fun fact, and an estimated tempo. It is never asked
+for phonetics: only hand-checked overrides in ``PRONUNCIATION_OVERRIDES`` may
+respell a name, and only in the speech that is synthesized (never in the text
+shown in notifications or the app). When Ollama isn't reachable or has no
+model, we fall back to the raw title and mark unknowns honestly — we never
+invent facts, phonetics, or a BPM.
 
 BPM of the *next* song cannot be measured before it has audio; reliable
 lookup needs an external BPM source. `BPM_API_URL` (a URL template with
@@ -32,20 +35,9 @@ class SongInfo:
     artist: str
     spoken_title: str          # title as it should be spoken
     spoken_artist: str
-    pronunciation: str         # hint e.g. "LAY-kesh", or "" 
     fact: str | None           # short history/fun fact, or None
     bpm: int | None            # tempo, or None when unknown
     source: str                # "ollama" | "raw"
-    title_pronunciation: str = ""   # English respelling for spoken output
-    artist_pronunciation: str = ""  # English respelling for spoken output
-
-    @property
-    def say_name(self) -> str:
-        title = self.spoken_title or self.title
-        artist = self.spoken_artist or self.artist
-        if artist:
-            return f"{title} by {artist}"
-        return title
 
 
 def _raw(title: str, artist: str) -> SongInfo:
@@ -54,14 +46,10 @@ def _raw(title: str, artist: str) -> SongInfo:
         artist=artist,
         spoken_title=title.strip(),
         spoken_artist=artist.strip(),
-        pronunciation="",
         fact=None,
         bpm=None,
         source="raw",
     )
-
-
-_PRONUNCIATION_NOTE = re.compile(r"[\[\]()]")
 
 
 # Confident pronunciation overrides; ASCII syllables, CAPITALS mark stress.
@@ -107,36 +95,48 @@ def _ascii_name(value: str) -> str:
     )
 
 
-def apply_pronunciation(
-    script: str, info: SongInfo, title: str = "", artist: str = "",
-) -> str:
-    """Apply confident title/artist respellings without changing displayed names."""
-    replacements = [
-        (info.title_pronunciation, (
-            title, _ascii_name(title), info.spoken_title,
-            title.replace(" ", ""), _ascii_name(title).replace(" ", ""),
-        )),
-        (info.artist_pronunciation, (
-            artist, _ascii_name(artist), info.spoken_artist,
-            artist.replace(" ", ""), _ascii_name(artist).replace(" ", ""),
-        )),
-    ]
+def spoken_name(value: str) -> str:
+    """Curated English respelling for a name, or "" when we are not confident.
+
+    Only hand-checked overrides are ever used. The song-info model is never
+    trusted to invent phonetics: its respellings were inconsistent, leaked
+    into the on-screen text, and got read out as if they were the name.
+    """
+    key = _ascii_name(" ".join(value.split())).casefold().strip()
+    if not key:
+        return ""
+    return PRONUNCIATION_OVERRIDES.get(key, "")
+
+
+def apply_pronunciation(script: str, *names: str) -> str:
+    """Respell known names for speech only; displayed text keeps real spelling."""
     spoken = script
-    for replacement, needles in replacements:
-        replacement = replacement.strip()
-        needle_set = {n.strip() for n in needles if n.strip()}
-        # Prefer explicit overrides keyed by original/unaccented names.
-        for original in needles[:2]:
-            override = PRONUNCIATION_OVERRIDES.get(_ascii_name(original).casefold().strip())
-            if override:
-                replacement = override
-                break
+    for original in names:
+        replacement = spoken_name(original)
         if not replacement:
             continue
-        for needle in sorted(needle_set, key=len, reverse=True):
+        needle = " ".join(original.split())
+        if not needle:
+            continue
+        # Never stack respellings: if it is already phonetic, leave it alone.
+        if re.search(
+            r"(?<!\w)" + re.escape(replacement) + r"(?!\w)", spoken, re.IGNORECASE
+        ):
+            continue
+        spoken = re.sub(
+            r"(?<!\w)" + re.escape(needle) + r"(?!\w)",
+            replacement.replace("\\", "\\\\"),
+            spoken,
+            flags=re.IGNORECASE,
+        )
+        # Accent-free form too ("Besame Mucho" for "Bésame Mucho").
+        plain = _ascii_name(needle)
+        if plain != needle:
             spoken = re.sub(
-                r"(?<!\w)" + re.escape(needle) + r"(?!\w)",
-                replacement.replace("\\", "\\\\"), spoken, flags=re.IGNORECASE,
+                r"(?<!\w)" + re.escape(plain) + r"(?!\w)",
+                replacement.replace("\\", "\\\\"),
+                spoken,
+                flags=re.IGNORECASE,
             )
     return spoken
 
@@ -174,16 +174,10 @@ async def _ollama_song_info(
         "You are a music fact assistant. Answer ONLY with compact JSON, no markdown. "
         "Keys: spoken_title (original title, cleaned; preserve Spanish/Latin accents, never translate), "
         "spoken_artist (original artist name, cleaned; preserve accents), "
-        "pronunciation (brief name pronunciation note, or \"\"), "
-        "title_pronunciation (simple ASCII English syllable respelling for a native-English TTS reader, "
-        "with stress shown by CAPITALIZED syllables; especially correct Spanish/Latin names; "
-        "\"\" if uncertain), artist_pronunciation (same format for artist; \"\" if uncertain), "
         "fact (one short, accurate fun fact/history note about THIS song, or null — never invent; "
         "if unsure use null), bpm (integer tempo if you truly know it, else null). "
-        "Do not invent pronunciation; return \"\" when uncertain. "
-        "Examples: Despacito title_pronunciation=deh-spah-SEE-toh; "
-        "Bésame Mucho title_pronunciation=BEH-sah-meh MOO-choh; "
-        "Shakira artist_pronunciation=shah-KEE-rah."
+        "Never transliterate, translate, phoneticize, or respell names. "
+        "Return names exactly as written."
     )
     prompt = (
         f"Song title: {title}\nArtist: {artist or 'unknown'}\n"
@@ -224,21 +218,14 @@ async def _ollama_song_info(
     bpm = _as_int(parsed.get("bpm"))
     spoken_title = _clean(parsed.get("spoken_title")) or title
     spoken_artist = _clean(parsed.get("spoken_artist")) or artist
-    pronunciation = _clean(parsed.get("pronunciation") or "")
-    pronunciation = _PRONUNCIATION_NOTE.sub("", pronunciation).strip()
-    title_pronunciation = _clean(parsed.get("title_pronunciation") or "")
-    artist_pronunciation = _clean(parsed.get("artist_pronunciation") or "")
     return SongInfo(
         title=title,
         artist=artist,
         spoken_title=spoken_title,
         spoken_artist=spoken_artist,
-        pronunciation=pronunciation,
         fact=fact,
         bpm=bpm,
         source="ollama",
-        title_pronunciation=title_pronunciation,
-        artist_pronunciation=artist_pronunciation,
     )
 
 

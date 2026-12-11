@@ -521,11 +521,17 @@ class AudioEngine:
                 self._ducked_sink_ids.clear()
 
     async def broadcast_announcement(
-        self, text: str, use_transition_fx: bool = False
+        self, text: str, use_transition_fx: bool = False,
+        *, display_text: str = "",
     ) -> None:
-        """Duck Firefox, play one announcement, then restore everything."""
+        """Duck Firefox, play one announcement, then restore everything.
+
+        ``text`` is what gets synthesized (it may carry curated phonetic
+        respellings); ``display_text`` is the clean copy for notifications.
+        """
         async with self._announcement_lock:
             text = " ".join(text.split())
+            shown = " ".join((display_text or text).split())
             if not text:
                 return
 
@@ -569,7 +575,7 @@ class AudioEngine:
                         self.settings.duck_volume_percent,
                     )
 
-                await self._notify(text)
+                await self._notify(shown)
 
                 if self._pw_play is None:
                     raise AudioEngineError("pw-play is not installed")

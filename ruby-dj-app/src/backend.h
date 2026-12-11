@@ -24,6 +24,8 @@ class Backend : public QObject
     Q_PROPERTY(int announceEvery READ announceEvery NOTIFY stateChanged)
     Q_PROPERTY(int vulgarity READ vulgarity NOTIFY stateChanged)
     Q_PROPERTY(int lightness READ lightness NOTIFY stateChanged)
+    Q_PROPERTY(int roastIntensity READ roastIntensity NOTIFY stateChanged)
+    Q_PROPERTY(QString affection READ affection NOTIFY stateChanged)
     Q_PROPERTY(double outroSeconds READ outroSeconds NOTIFY stateChanged)
     Q_PROPERTY(double tasteCooldown READ tasteCooldown NOTIFY stateChanged)
     Q_PROPERTY(double automixTail READ automixTail NOTIFY stateChanged)
@@ -73,6 +75,8 @@ public:
     int announceEvery() const { return m_announceEvery; }
     int vulgarity() const { return m_vulgarity; }
     int lightness() const { return m_lightness; }
+    int roastIntensity() const { return m_roastIntensity; }
+    QString affection() const { return m_affection; }
     double outroSeconds() const { return m_outroSeconds; }
     double tasteCooldown() const { return m_tasteCooldown; }
     double automixTail() const { return m_automixTail; }
@@ -119,6 +123,8 @@ public:
     Q_INVOKABLE void setAnnounceEvery(int n);
     Q_INVOKABLE void setVulgarity(int n);
     Q_INVOKABLE void setLightness(int n);
+    Q_INVOKABLE void setRoastIntensity(int n);
+    Q_INVOKABLE void setAffection(const QString &level);
     Q_INVOKABLE void setOutroSeconds(double n);
     Q_INVOKABLE void setTasteCooldown(double n);
     Q_INVOKABLE void setAutomixTail(double n);
@@ -174,6 +180,8 @@ private:
     int m_announceEvery = 2;
     int m_vulgarity = 25;
     int m_lightness = 70;
+    int m_roastIntensity = 70;
+    QString m_affection = QStringLiteral("loving");
     double m_outroSeconds = 12.0;
     double m_tasteCooldown = 60.0;
     double m_automixTail = 6.0;

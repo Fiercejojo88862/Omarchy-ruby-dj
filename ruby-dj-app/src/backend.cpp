@@ -71,6 +71,8 @@ void Backend::applyStatus(const QJsonObject &s)
     m_announceEvery = s.value(QStringLiteral("announce_every_n_tracks")).toInt(m_announceEvery);
     m_vulgarity = s.value(QStringLiteral("vulgarity")).toInt(m_vulgarity);
     m_lightness = s.value(QStringLiteral("lightness")).toInt(m_lightness);
+    m_roastIntensity = s.value(QStringLiteral("roast_intensity")).toInt(m_roastIntensity);
+    m_affection = s.value(QStringLiteral("affection")).toString(m_affection);
     m_outroSeconds = s.value(QStringLiteral("outro_seconds")).toDouble(m_outroSeconds);
     m_tasteCooldown = s.value(QStringLiteral("taste_cooldown_seconds")).toDouble(m_tasteCooldown);
     m_automixTail = s.value(QStringLiteral("automix_tail_seconds")).toDouble(m_automixTail);
@@ -175,6 +177,25 @@ void Backend::setLightness(int n)
     m_lightness = qBound(0, n, 100);
     emit stateChanged();
     postControl(QJsonObject{{QStringLiteral("lightness"), m_lightness}});
+}
+
+void Backend::setRoastIntensity(int n)
+{
+    m_roastIntensity = qBound(0, n, 100);
+    emit stateChanged();
+    postControl(QJsonObject{{QStringLiteral("roast_intensity"), m_roastIntensity}});
+}
+
+void Backend::setAffection(const QString &level)
+{
+    const QString value = level.trimmed().toLower();
+    if (value != QStringLiteral("none") && value != QStringLiteral("friendly")
+        && value != QStringLiteral("warm") && value != QStringLiteral("loving")) {
+        return;
+    }
+    m_affection = value;
+    emit stateChanged();
+    postControl(QJsonObject{{QStringLiteral("affection"), m_affection}});
 }
 
 void Backend::setOutroSeconds(double n)

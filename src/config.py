@@ -65,6 +65,15 @@ def _optional_env(name: str) -> str:
     return (os.getenv(name) or "").strip()
 
 
+def _choice_env(name: str, default: str, allowed: set[str]) -> str:
+    raw = (os.getenv(name) or default).strip().lower()
+    if raw not in allowed:
+        raise ConfigError(
+            f"{name} must be one of {', '.join(sorted(allowed))}, got {raw!r}"
+        )
+    return raw
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     ollama_url: str
@@ -88,6 +97,8 @@ class Settings:
     notifications_enabled: bool
     vulgarity: int
     lightness: int
+    roast_intensity: int
+    affection: str
     bpm_api_url: str
     dj_voice_gain: float
     stinger_mode: str
@@ -172,6 +183,10 @@ def load_settings() -> Settings:
         notifications_enabled=_bool_env("NOTIFICATIONS_ENABLED", True),
         vulgarity=_int_env("VULGARITY", 25, 0, 100),
         lightness=_int_env("LIGHTNESS", 70, 0, 100),
+        roast_intensity=_int_env("ROAST_INTENSITY", 70, 0, 100),
+        affection=_choice_env(
+            "DJ_AFFECTION", "loving", {"none", "friendly", "warm", "loving"}
+        ),
         bpm_api_url=_optional_env("BPM_API_URL"),
         dj_voice_gain=_float_env("DJ_VOICE_GAIN", 1.0, 0.0),
         stinger_mode=_optional_env("STINGER_MODE") or "every",

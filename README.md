@@ -54,8 +54,21 @@ The `enabled` flag in `/status` and `/health` matches the bar icon.
 - **Intro** every `ANNOUNCE_EVERY_N_TRACKS`, preferring a scheduled `TRACK_OUTRO`
   in the final `OUTRO_TRIGGER_SECONDS`, else a start-of-track intro.
 - **Taste judgments** (`TASTE_JUDGMENTS=true`): on a song change she reacts to
-  the jump from the previous track, cheeky and warm, after
-  `TASTE_COOLDOWN_SECONDS`.
+  the jump from the previous track after `TASTE_COOLDOWN_SECONDS`.
+- **Roast intensity** (`ROAST_INTENSITY`, 0–100, default 70): 0 is gentle
+  ribbing, 60+ turns taste/skip lines into real roasts, 86+ is brutal
+  roast-comedy. Aimed at the song and the taste jump only — never the person,
+  their looks, family, or health, and she never invents private details.
+- **Affection** (`DJ_AFFECTION`: `none` | `friendly` | `warm` | `loving`,
+  default `loving`): how warm she is toward you on air. `loving` adds pet
+  names, compliments, and a clear "I adore you" energy without turning
+  saccharine or clingy.
+- **Names are never phoneticized on screen.** She says what she is about to
+  say; the notification and the app keep the real spelling (`Si Antes Te
+  Hubiera Conocido by Karol G`, not a respelling). A small set of
+  hand-checked `PRONUNCIATION_OVERRIDES` (Despacito, Bésame Mucho, Shakira,
+  Bad Bunny, …) affects speech only, and the song-info model is never asked
+  for phonetics.
 - One or two short sentences, under 30 words, plain spoken English.
 - Ollama first (`OLLAMA_URL`, `OLLAMA_MODEL`, default `Inkling-2-Mini`), then a
   pre-written fallback pool. **Every fallback prints a stdout warning** with the
