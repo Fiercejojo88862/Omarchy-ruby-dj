@@ -24,7 +24,7 @@ TAIL_RAW = Path("/tmp/dj_cara_tail.wav")
 TAIL_FX = Path("/tmp/dj_cara_tail_fx.wav")
 SIGNOFF_WAV = Path("/tmp/dj_cara_signoff.wav")
 
-_AUDIO_APPS = ("firefox", "spotify", "vlc")
+_AUDIO_APPS = ("firefox", "spotify", "vlc", "sidra")
 
 FM_FILTER = (
     "highpass=f=280,"
@@ -440,7 +440,7 @@ class AudioEngine:
             if not match:
                 continue
             if re.search(
-                r'(?im)^\s*application\.(?:process\.binary|name)\s*=\s*"[^"]*(?:firefox|spotify|vlc)',
+                r'(?im)^\s*application\.(?:process\.binary|name)\s*=\s*"[^"]*(?:firefox|spotify|vlc|sidra)',
                 block,
             ):
                 indexes.append(int(match.group(1)))

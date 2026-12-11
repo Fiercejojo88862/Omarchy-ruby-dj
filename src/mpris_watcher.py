@@ -314,16 +314,27 @@ class MprisWatcher:
         return microseconds / 1_000_000.0
 
     async def _list_firefox_players(self) -> list[str]:
-        """Players to read: Firefox + Spotify + VLC (+ any MPRIS player)."""
+        """Players to read: Firefox + Sidra + Spotify + VLC (+ any MPRIS player)."""
         output = await self._run_playerctl("--list-all")
         if not output:
             return []
         players = [line.strip() for line in output.splitlines() if line.strip()]
-        supported = ("firefox", "spotify", "vlc")
+        supported = ("firefox", "spotify", "vlc", "sidra")
         selected = [p for p in players if p.casefold().startswith(supported)]
         return selected or players
 
     async def _read_player_snapshot(self, player: str) -> _Snapshot | None:
+        if player.casefold() == "sidra":
+            try:
+                from .sidra_bridge import sidra_snapshot
+                status, title, artist, album, pos, length, source = await sidra_snapshot()
+                return _Snapshot(
+                    player=player, status=status, title=title, artist=artist,
+                    album=album, position_us=pos, length_us=length, source=source,
+                )
+            except Exception:
+                LOGGER.exception("Sidra MPRIS read failed")
+                return None
         output = await self._run_playerctl(
             f"--player={player}", f"--format={_FORMAT}", "metadata"
         )

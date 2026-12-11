@@ -5,6 +5,14 @@ Ollama brain, and a synthesized stinger announce every N tracks, roast your
 music taste, and blend songs together like Apple Music Automix. Nothing needs
 the internet; nothing leaves your machine.
 
+**Sidra supported too.** If you play Apple Music in
+[Sidra](https://github.com/wimpysworld/sidra), DJ Ruby reads currently
+playing title/artist/album + position/duration, reads the real **up-next**
+track from Sidra's MPRIS track list, receives track/pause/resume/outro events,
+and **ducks, restores, and Automix-records Sidra** instead of Firefox. No
+userscript needed for Sidra. (Sidra exposes track metadata but not a lyrics
+or full queue-facts API; unavailable data stays blank.)
+
 ## Setup
 
 ```bash

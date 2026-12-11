@@ -505,6 +505,25 @@ class BrowserBridge:
                 ):
                     continue
                 return item
+
+        # Sidra (Apple Music) exposes its real track list; use it when no
+        # Firefox/browser telemetry has supplied an up-next.
+        try:
+            from .sidra_bridge import sidra_up_next
+            sidra_next = await sidra_up_next(current_title, current_artist)
+        except Exception:
+            sidra_next = None
+        if sidra_next:
+            title, artist = sidra_next
+            key = (title.casefold(), artist.casefold())
+            if key == self._consumed_next_key:
+                return None
+            if key == (
+                current_title.strip().casefold(),
+                current_artist.strip().casefold(),
+            ):
+                return None
+            return UpNext(title=title, artist=artist, received_at=time.monotonic())
         return None
 
     async def clear(self) -> None:
