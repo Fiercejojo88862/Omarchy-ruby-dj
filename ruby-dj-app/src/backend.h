@@ -33,6 +33,7 @@ class Backend : public QObject
     Q_PROPERTY(double automixOverlap READ automixOverlap NOTIFY stateChanged)
     Q_PROPERTY(int automixLevel READ automixLevel NOTIFY stateChanged)
     Q_PROPERTY(int automixLowpass READ automixLowpass NOTIFY stateChanged)
+    Q_PROPERTY(bool automixSilenceTrim READ automixSilenceTrim NOTIFY stateChanged)
     Q_PROPERTY(int duckPercent READ duckPercent NOTIFY stateChanged)
     Q_PROPERTY(QString lastLine READ lastLine NOTIFY stateChanged)
     Q_PROPERTY(QString userName READ userName NOTIFY stateChanged)
@@ -85,6 +86,7 @@ public:
     double automixOverlap() const { return m_automixOverlap; }
     int automixLevel() const { return m_automixLevel; }
     int automixLowpass() const { return m_automixLowpass; }
+    bool automixSilenceTrim() const { return m_automixSilenceTrim; }
     int duckPercent() const { return m_duckPercent; }
     QString lastLine() const { return m_lastLine; }
     QString userName() const { return m_userName; }
@@ -135,6 +137,7 @@ public:
     Q_INVOKABLE void setAutomixOverlap(double n);
     Q_INVOKABLE void setAutomixLevel(int n);
     Q_INVOKABLE void setAutomixLowpass(int n);
+    Q_INVOKABLE void setAutomixSilenceTrim(bool on);
     Q_INVOKABLE void setDuckPercent(int n);
     Q_INVOKABLE void performAction(const QString &action);
     Q_INVOKABLE void setUserName(const QString &name);
@@ -193,6 +196,7 @@ private:
     double m_automixOverlap = 5.0;
     int m_automixLevel = 55;
     int m_automixLowpass = 1200;
+    bool m_automixSilenceTrim = true;
     int m_duckPercent = 25;
     QString m_lastLine;
     QString m_userName = QStringLiteral("Joseph");

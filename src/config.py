@@ -94,6 +94,7 @@ class Settings:
     automix_overlap_seconds: float
     automix_level_percent: int
     automix_lowpass_hz: int
+    automix_silence_trim: bool
     notifications_enabled: bool
     vulgarity: int
     lightness: int
@@ -181,6 +182,7 @@ def load_settings() -> Settings:
         ),
         automix_level_percent=_int_env("AUTOMIX_LEVEL_PERCENT", 55, 0, 100),
         automix_lowpass_hz=_int_env("AUTOMIX_LOWPASS_HZ", 1200, 200, 20000),
+        automix_silence_trim=_bool_env("AUTOMIX_SILENCE_TRIM", True),
         notifications_enabled=_bool_env("NOTIFICATIONS_ENABLED", True),
         vulgarity=_int_env("VULGARITY", 25, 0, 100),
         lightness=_int_env("LIGHTNESS", 70, 0, 100),

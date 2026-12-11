@@ -80,6 +80,7 @@ void Backend::applyStatus(const QJsonObject &s)
     m_automixOverlap = s.value(QStringLiteral("automix_overlap_seconds")).toDouble(m_automixOverlap);
     m_automixLevel = s.value(QStringLiteral("automix_level_percent")).toInt(m_automixLevel);
     m_automixLowpass = s.value(QStringLiteral("automix_lowpass_hz")).toInt(m_automixLowpass);
+    m_automixSilenceTrim = s.value(QStringLiteral("automix_silence_trim")).toBool(m_automixSilenceTrim);
     m_duckPercent = s.value(QStringLiteral("duck_volume_percent")).toInt(m_duckPercent);
     m_lastLine = s.value(QStringLiteral("last_line")).toString();
     m_userName = s.value(QStringLiteral("user_name")).toString(m_userName);
@@ -248,6 +249,13 @@ void Backend::setAutomixLowpass(int n)
     m_automixLowpass = qBound(200, n, 20000);
     emit stateChanged();
     postControl(QJsonObject{{QStringLiteral("automix_lowpass_hz"), m_automixLowpass}});
+}
+
+void Backend::setAutomixSilenceTrim(bool on)
+{
+    m_automixSilenceTrim = on;
+    emit stateChanged();
+    postControl(QJsonObject{{QStringLiteral("automix_silence_trim"), on}});
 }
 
 void Backend::setDuckPercent(int n)

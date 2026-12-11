@@ -678,6 +678,7 @@ class AudioEngine:
         level_percent: int,
         lowpass_hz: int,
         overlap_seconds: float,
+        silence_trim: bool = True,
     ) -> bool:
         """Fade the captured tail into the incoming track."""
         if self._ffmpeg is None or self._pw_play is None:
@@ -704,10 +705,11 @@ class AudioEngine:
             f"{duration - overlap:.3f}",
             "-af",
             (
-                f"lowpass=f={lowpass},"
-                f"volume={level:.3f},"
-                "afade=t=in:st=0:d=0.15,"
-                f"afade=t=out:st=0:d={overlap:.3f}"
+                ("silenceremove=stop_periods=1:stop_duration=0.15:stop_threshold=-45dB," if silence_trim else "")
+                + f"lowpass=f={lowpass},"
+                + f"volume={level:.3f},"
+                + "afade=t=in:st=0:d=0.15:curve=iqsin,"
+                + f"afade=t=out:st=0:d={overlap:.3f}:curve=qsin"
             ),
             "-ar",
             "48000",
@@ -742,6 +744,25 @@ class AudioEngine:
             return False
         return True
 
+    async def _ramp_volume_equal_power(
+        self, sink_ids: list[int], target: int, duration: float, *, steps: int = 24
+    ) -> None:
+        """Ramp 0→target with a sinusoidal (equal-power) rise."""
+        import math
+
+        if not sink_ids or steps <= 0:
+            return
+        end = max(0, min(100, int(target)))
+        delay = max(0.0, duration) / steps
+        for step in range(1, steps + 1):
+            t = step / steps
+            percent = round(end * math.sin(t * math.pi / 2))
+            await asyncio.gather(
+                *(self._set_sink_volume(sid, percent) for sid in sink_ids)
+            )
+            if delay:
+                await asyncio.sleep(delay)
+
     async def _play_crossfade(self, duration: float) -> tuple[int, bytes, bytes]:
         sink_ids = await self.get_firefox_sink_inputs()
         play_command = [self._pw_play, str(TAIL_FX)]
@@ -755,8 +776,8 @@ class AudioEngine:
             await self.ramp_firefox_volume(sink_ids, start, start, steps=1, duration=0)
             async with asyncio.TaskGroup() as tasks:
                 playback = tasks.create_task(self._run_command(play_command, timeout=60))
-                tasks.create_task(self.ramp_firefox_volume(
-                    sink_ids, start, normal, steps=20, duration=duration,
+                tasks.create_task(self._ramp_volume_equal_power(
+                    sink_ids, normal, duration,
                 ))
             return playback.result()
         finally:

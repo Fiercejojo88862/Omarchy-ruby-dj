@@ -232,6 +232,7 @@ class DJOrchestrator:
                     "automix_overlap_seconds",
                     "automix_level_percent",
                     "automix_lowpass_hz",
+                    "automix_silence_trim",
                     "duck_volume_percent",
                     "dj_voice_gain",
                     "stinger_mode",
@@ -798,6 +799,7 @@ class DJOrchestrator:
         "suggestion_mode", "outro_seconds", "taste_cooldown_seconds",
         "automix_tail_seconds", "automix_overlap_seconds", "automix_level_percent",
         "automix_lowpass_hz", "duck_volume_percent", "dj_voice_gain",
+        "automix_silence_trim",
         "stinger_mode", "stinger_every_n", "station_name", "user_name",
         "persona", "time_weather", "output_sink", "easyeffects_transition_preset",
         "mood",
@@ -865,6 +867,8 @@ class DJOrchestrator:
             level = changes["affection"].strip().lower()
             if level in {"none", "friendly", "warm", "loving"}:
                 settings = replace(settings, affection=level)
+        if "automix_silence_trim" in changes and isinstance(changes["automix_silence_trim"], bool):
+            settings = replace(settings, automix_silence_trim=changes["automix_silence_trim"])
         if "suggestion_mode" in changes and isinstance(changes["suggestion_mode"], bool):
             self.suggestion_mode = changes["suggestion_mode"]
 
@@ -945,6 +949,7 @@ class DJOrchestrator:
             "automix_overlap_seconds": self.settings.automix_overlap_seconds,
             "automix_level_percent": self.settings.automix_level_percent,
             "automix_lowpass_hz": self.settings.automix_lowpass_hz,
+            "automix_silence_trim": self.settings.automix_silence_trim,
             "duck_volume_percent": self.settings.duck_volume_percent,
             "dj_voice_gain": self.settings.dj_voice_gain,
             "stinger_mode": self.settings.stinger_mode,
@@ -1113,6 +1118,7 @@ class DJOrchestrator:
                 level_percent=self.settings.automix_level_percent,
                 lowpass_hz=self.settings.automix_lowpass_hz,
                 overlap_seconds=self.settings.automix_overlap_seconds,
+                silence_trim=self.settings.automix_silence_trim,
             )
         except asyncio.CancelledError:
             raise

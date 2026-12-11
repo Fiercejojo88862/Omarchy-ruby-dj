@@ -122,6 +122,27 @@ captured tail out while bringing the incoming song up to normal volume over
 take priority. AutoMix uses `pw-record`, `pw-play`, `ffmpeg`, and `pactl`.
 If the tail capture fails or the queue changes, playback continues normally.
 
+**Apple-Music-style polish**
+- **Equal-power crossfade:** outgoing tail `qsin` fade-out + incoming
+  sinusoidal volume ramp + rendered `iqsin` lead-in; 24-step smooth curve,
+  symmetric with tail fade-out; level-adjusted + low-passed tail.
+- **Silence trim** (`AUTOMIX_SILENCE_TRIM`, default on; app switch): drops
+  trailing silence (0.15 s pause, -45 dB threshold) from the captured tail
+  before the fade; applies only to DJ Ruby's injected blend, not your
+  player's track boundaries.
+- **Track matching:** verified current + up-next (Firefox, **Sidra** track
+  list, Spotify/VLC/MPRIS), queue-end guard, verified `expected` next track,
+  currently-playing check, re-fire check; scheduled DJ lines take priority.
+- **Tempo match** (app / `match_tempo` / `set_tempo`, rate clamped 0.75–1.5
+  pitch-preserving; needs player support + BPM; *Sidra* MPRIS has no tempo
+  control) + **vocal-aware cue windows**; spoken transitions aren't talked
+  over.
+
+Apple Music/Sidra itself may have native Automix; DJ Ruby's blend is an
+additional overlay. **Cannot** control track boundaries inside Sidra, pick
+in-song splice points, or extract DRM streams; if the underlying player
+already blends, DJ Ruby's overlay applies only at boundaries it sees.
+
 ```bash
 AUTOMIX_ENABLED=false systemctl --user restart dj-cara.service   # hard cuts
 ```
