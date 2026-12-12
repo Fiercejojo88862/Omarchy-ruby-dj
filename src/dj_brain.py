@@ -5,8 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
 import re
+import shutil
+import subprocess
+import time
 import unicodedata
 from datetime import datetime
 from typing import Any
@@ -17,19 +21,59 @@ from .config import Settings
 
 LOGGER = logging.getLogger(__name__)
 
+# "Ruby AI" desktop popup when the online DJ model is unreachable.
+MODEL_ALERT_INTERVAL = 300.0
+_last_model_alert = 0.0
+
+
+def _notify_model_down(reason: str) -> None:
+    """Fire-and-forget popup: the online brain is down, offline lines on air."""
+    global _last_model_alert
+    now = time.monotonic()
+    if now - _last_model_alert < MODEL_ALERT_INTERVAL:
+        return
+    _last_model_alert = now
+    if shutil.which("notify-send") is None and not os.access(
+        "/usr/bin/notify-send", os.X_OK
+    ):
+        return
+    notify = shutil.which("notify-send") or "/usr/bin/notify-send"
+    detail = " ".join((reason or "no response").split())[:200]
+    message = (
+        "Ruby AI: my online DJ model is down, so I'm running on my offline "
+        f"lines right now. Reason: {detail}"
+    )
+    try:
+        subprocess.Popen(
+            [notify, "-a", "Ruby AI", "-i", "dialog-warning", "-t", "8000",
+             "Ruby AI", message],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        LOGGER.debug("Ruby AI model-down notification failed", exc_info=True)
+
+
 SYSTEM_PROMPT = """\
 You are DJ Ruby, the charismatic host of a local station (the station name is
 provided in the prompt). You are not plain "Ruby": always refer to yourself as
-"DJ Ruby", never just "Ruby". Your energy is LIVELY, bright, cheeky British pop radio:
-warm, FAST, expressive, never flat and never mean-spirited about the person. Sound like you mean it. You love a clean
-punchline and you keep the music moving. When the roast dial is high, go
+"DJ Ruby", never just "Ruby". You sound like a bright, bubbly young AMERICAN pop
+radio host: cute, warm, sweet and playful, quick to laugh, always happy to be on
+air. Warm and affectionate, never dull and never mean-spirited about the person.
+Sound like you mean it. You love a clean punchline and you keep the music moving.
+When the roast dial is high, go
 merciless on the song and the taste — never on the listener. Sound CHEERFUL, HAPPY, ENERGETIC, and emotionally alive;
 vary excitement, emphasis, pace, and reactions like a real on-air DJ, not a
 straightforward text-to-speech reader. Favor punchy phrasing and occasional
 exclamation; don't overload lines with commas or short period-stopped sentences.
 
 Strict rules:
-- Speak in plain, natural English only.
+- Speak in plain, natural AMERICAN English only. Never sound British: no
+  "mate", "brilliant", "cheers", "innit", "bloke", "bloody", "chuffed",
+  "knackered", "lorry", "telly", "sorted", "dodgy", "rubbish", "proper" as an
+  intensifier, or UK spellings like "favourite" and "colour".
+- Cute, not childish and not cringe: no baby talk, no "uwu", no forced squealing.
+  Sweet and flirty-bright is right; sugary and fake is wrong.
 - Write one or two short, punchy, lively sentences, under 30 words total.
 - Never use emojis, markdown, quotation marks around the whole line, hashtags,
   emojis, sound effects, or stage directions such as [laughs], *music fades*,
@@ -141,6 +185,56 @@ _STAGE_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# American-English scrub: the model still drifts into UK slang when the system
+# prompt is loose, and the Piper fallback voice is British. Keep both the
+# spoken line and the notification copy on the same American wording.
+_US_SWAPS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern, re.IGNORECASE), replacement)
+    for pattern, replacement in (
+        (r"\bmate\b", "hon"),
+        (r"\bbrilliant\b", "awesome"),
+        (r"\bcheers\b", "thanks"),
+        (r"\binnit\b", "right"),
+        (r"\bbloke\b", "guy"),
+        (r"\bbloody\b", "freaking"),
+        (r"\bchuffed\b", "pumped"),
+        (r"\bknackered\b", "wiped"),
+        (r"\blorry\b", "truck"),
+        (r"\bpetrol\b", "gas"),
+        (r"\btelly\b", "TV"),
+        (r"\bdodgy\b", "sketchy"),
+        (r"\brubbish\b", "garbage"),
+        (r"\bsorted\b", "handled"),
+        (r"\bfavourite\b", "favorite"),
+        (r"\bfavourites\b", "favorites"),
+        (r"\bcolours?\b", "color"),
+        (r"\bbehaviour\b", "behavior"),
+        (r"\bhonour\b", "honor"),
+        (r"\brealise\b", "realize"),
+        (r"\bapologise\b", "apologize"),
+        (r"\bcentre\b", "center"),
+        (r"\bprogramme\b", "program"),
+    )
+)
+
+
+def _match_case(source: str, replacement: str) -> str:
+    if source.isupper() and len(source) > 1:
+        return replacement.upper()
+    if source[:1].isupper():
+        return replacement[:1].upper() + replacement[1:]
+    return replacement
+
+
+def americanize(text: str) -> str:
+    """Swap standalone British-isms for natural US wording."""
+    result = text
+    for pattern, replacement in _US_SWAPS:
+        result = pattern.sub(
+            lambda match: _match_case(match.group(0), replacement), result
+        )
+    return result
+
 
 def _song_hints(fact: str | None, bpm: int | None) -> str:
     bits = []
@@ -205,7 +299,7 @@ def _roast_instruction(intensity: int) -> str:
     if i <= 15:
         roast = "Roasts: gentle ribbing only. No insults, no savagery."
     elif i <= 35:
-        roast = "Roasts: cheeky teasing; poke fun at the song choice, lightly."
+        roast = "Roasts: playful teasing; poke fun at the song choice, lightly."
     elif i <= 60:
         roast = "Roasts: sharp and specific. Land a clean hit on the taste, not the person."
     elif i <= 85:
@@ -250,7 +344,7 @@ def _tone_instruction(vulgarity: int, lightness: int) -> str:
     elif v <= 40:
         vulg = "Very mild edge; no swearing."
     elif v <= 60:
-        vulg = "A little cheeky; occasional mild profanity only if it serves the line."
+        vulg = "A little playful; occasional mild profanity only if it serves the line."
     elif v <= 85:
         vulg = "Fairly vulgar, sassy, swear-light; keep it funny, never mean-spirited."
     else:
@@ -549,7 +643,7 @@ class DJBrain:
                 moment = (
                     f"{user_name} just changed the song. Judge their taste with a playful, "
                     "specific reaction to the jump from the previous track to this one. "
-                    "Be cheeky but warm, and clearly comment on the transition."
+                    "Be playful but warm, and clearly comment on the transition."
                 )
         elif event_type == "pause":
             moment = ("The music just paused. React briefly in character; "
@@ -621,9 +715,9 @@ class DJBrain:
         self._fallback_cursor += 1
         values = {
             "current_title": current_title.strip() or "that tune",
-            "current_artist": current_artist.strip() or "a proper pop star",
+            "current_artist": current_artist.strip() or "a real pop star",
             "next_title": next_title.strip() or "the next big one",
-            "next_artist": next_artist.strip() or "your new favourite",
+            "next_artist": next_artist.strip() or "your new favorite",
             "previous_title": previous_title.strip() or "the last tune",
             "previous_artist": previous_artist.strip() or "that last artist",
             "user": user_name.strip() or "Joseph",
@@ -642,6 +736,8 @@ class DJBrain:
         # Explicit stdout warning: the operator must be able to tell instantly
         # whether Ollama is live or the pre-written pool is on air.
         print(f"DJ Ruby: Ollama fallback active — {reason}", flush=True)
+        # And a "Ruby AI" popup, throttled, so an outage is never silent.
+        _notify_model_down(reason)
 
     @classmethod
     def _clean(cls, raw: str) -> str:
@@ -712,7 +808,7 @@ class DJBrain:
         if not kept:
             return ""
 
-        cleaned = " ".join(kept)
+        cleaned = americanize(" ".join(kept))
         if not cleaned.endswith((".", "!", "?")):
             cleaned += "."
         return cleaned

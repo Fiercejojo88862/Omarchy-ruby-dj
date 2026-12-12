@@ -91,7 +91,7 @@ async def generate_banter(settings, topic: str, context: str = "",
     model = getattr(settings, "ollama_model", "llama3.2:3b") or "llama3.2:3b"
     prompt = (
         f"Write 12-18 short alternating lines for a Silver Star Radio guest break. "
-        f"Speakers: {PRIMARY_SPEAKER} (warm bright British pop host) and "
+        f"Speakers: {PRIMARY_SPEAKER} (warm, bright, cute American pop host; no British slang) and "
         f"{guest_name} (named guest, {guest_style}, contrasting perspective, not mean). "
         f"Alternate starting with {PRIMARY_SPEAKER}; both speakers get equal time. "
         f"{PRIMARY_SPEAKER} first announces the guest's name; {guest_name} then "

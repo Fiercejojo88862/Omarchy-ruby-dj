@@ -1,9 +1,32 @@
 # DJ Ruby
 
-Local-first Apple Music radio host for Firefox. A Piper voice, an optional
+Local-first Apple Music radio host for Firefox. An online Edge voice with an
+American Piper fallback, an optional
 Ollama brain, and a synthesized stinger announce every N tracks, roast your
 music taste, and blend songs together like Apple Music Automix. Nothing needs
 the internet; nothing leaves your machine.
+
+## Voice and outage notifications
+
+- **Preferred voice is the online Edge voice** (`VOICE_ENGINE=edge` in
+  `~/.config/voice-assistant/voice.conf`), default `en-US-EmmaMultilingualNeural`
+  — native US English, bright and cute. DJ Ruby writes **American** English:
+  the system prompt forbids UK slang and spellings, and `americanize()` in
+  `src/dj_brain.py` swaps stray British-isms ("mate", "brilliant", "cheers",
+  "innit", "bloody", "favourite", ...) in both the spoken line and the
+  notification copy.
+- **Edge binary resolution:** `DJ_EDGE_TTS_BIN` → `PATH` → `~/.local/bin/edge-tts`
+  → `/usr/local/bin` / `/usr/bin` → `python -m edge_tts`. systemd user services
+  start with `PATH=/usr/local/bin:/usr/bin`, which used to hide
+  `~/.local/bin/edge-tts` and silently force the Piper fallback; `dj-cara.service`
+  now sets `Environment=PATH=/home/josephs/.local/bin:/usr/local/bin:/usr/bin`.
+- **Fallback Piper voice is American too:** `en_US-amy-medium`
+  (`~/.local/share/piper/en_US-amy-medium.onnx`) replaces British Cori.
+- **Popups, not silence:** if the online voice fails, a **Ruby AI** notification
+  says the online voice is down and names the reason. If the Ollama model is
+  unreachable (offline pre-written lines on air), a **Ruby AI** notification says
+  the online DJ model is down. Both are throttled to once per 5 minutes. Logs:
+  `~/.local/state/dj-cara/dj-cara.log`.
 
 **Sidra supported too.** If you play Apple Music in
 [Sidra](https://github.com/wimpysworld/sidra), DJ Ruby reads currently

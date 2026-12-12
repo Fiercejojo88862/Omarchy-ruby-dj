@@ -11,6 +11,8 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 from .config import Settings
@@ -25,6 +27,46 @@ TAIL_FX = Path("/tmp/dj_cara_tail_fx.wav")
 SIGNOFF_WAV = Path("/tmp/dj_cara_signoff.wav")
 
 _AUDIO_APPS = ("firefox", "spotify", "vlc", "sidra")
+
+EDGE_TTS_NAME = "edge-tts"
+# A failing online voice should tell Joseph once, not once per announcement.
+VOICE_ALERT_INTERVAL = 300.0
+
+
+def _edge_tts_command() -> list[str] | None:
+    """Resolve the edge-tts CLI even when the service PATH is minimal.
+
+    systemd user services on this machine start with
+    ``PATH=/usr/local/bin:/usr/bin``, which hides ``~/.local/bin/edge-tts``.
+    Resolution order: ``DJ_EDGE_TTS_BIN`` override, PATH lookup, then the
+    usual install locations, then the module in the running interpreter.
+    """
+    candidates: list[str] = []
+    override = (os.environ.get("DJ_EDGE_TTS_BIN") or "").strip()
+    if override:
+        candidates.append(override)
+    found = shutil.which(EDGE_TTS_NAME)
+    if found:
+        candidates.append(found)
+    candidates += [
+        str(Path.home() / ".local" / "bin" / EDGE_TTS_NAME),
+        f"/usr/local/bin/{EDGE_TTS_NAME}",
+        f"/usr/bin/{EDGE_TTS_NAME}",
+    ]
+    seen: set[str] = set()
+    for candidate in candidates:
+        path = Path(candidate).expanduser()
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        if path.is_file() and os.access(path, os.X_OK):
+            return [key]
+    try:
+        import edge_tts  # noqa: F401  (module available to this interpreter)
+    except Exception:
+        return None
+    return [sys.executable, "-m", "edge_tts"]
 
 FM_FILTER = (
     "highpass=f=280,"
@@ -88,14 +130,36 @@ class AudioEngine:
         self._pw_record = shutil.which("pw-record")
         self._ffmpeg = shutil.which("ffmpeg")
         self._ffprobe = shutil.which("ffprobe")
+        self._edge_command = _edge_tts_command()
+        self._last_voice_alert = 0.0
+        self._last_voice_error = ""
+
+    async def _alert_online_voice_down(self, reason: str) -> None:
+        """Popup: the online voice is unavailable and Piper is covering."""
+        self._last_voice_error = reason.strip()
+        now = time.monotonic()
+        if now - self._last_voice_alert < VOICE_ALERT_INTERVAL:
+            return
+        self._last_voice_alert = now
+        detail = self._last_voice_error or "edge-tts did not respond"
+        await self._notify(
+            f"Ruby AI: my online voice is down, so I'm on the local Piper "
+            f"voice right now. Reason: {detail}",
+            summary="Ruby AI",
+        )
 
     async def _render_edge_tts(
         self, text: str, output: Path, *, voice: str, pitch: str,
         rate: str, volume: str,
     ) -> bool:
         """Render energetic online speech; reduce punctuation dead air."""
-        edge = shutil.which("edge-tts")
+        edge = self._edge_command
         if not edge:
+            LOGGER.error(
+                "Online voice unavailable: edge-tts not found in PATH or "
+                "~/.local/bin; falling back to Piper"
+            )
+            await self._alert_online_voice_down("edge-tts is not installed or not on PATH")
             return False
         # Keep sentence energy without inserting an extra pause after commas.
         talking = re.sub(r",\s*", " ", text)
@@ -103,7 +167,7 @@ class AudioEngine:
         talking = re.sub(r"(?<=[A-Za-z0-9])\.(?=\s|$)", "!", talking)
         output.unlink(missing_ok=True)
         command = [
-            edge,
+            *edge,
             "--voice", voice,
             "--pitch=" + pitch,
             "--rate=" + rate,
@@ -114,8 +178,10 @@ class AudioEngine:
         ]
         code, _stdout, stderr = await self._run_command(command, timeout=90)
         if code != 0 or not output.is_file() or output.stat().st_size < 100:
-            LOGGER.warning("Online voice failed: %s", self._error_text(stderr))
+            reason = self._error_text(stderr) or f"edge-tts exited {code}"
+            LOGGER.warning("Online voice failed: %s", reason)
             output.unlink(missing_ok=True)
+            await self._alert_online_voice_down(reason)
             return False
         return True
 
@@ -148,7 +214,10 @@ class AudioEngine:
                 volume=voice_setting("VOICE_EDGE_VOLUME", "DJ_EDGE_VOLUME", "+0%"),
             )
             if rendered:
-                LOGGER.info("Synthesizing DJ voice with regular Ruby online voice")
+                LOGGER.info(
+                    "Synthesizing DJ voice with regular Ruby online voice (%s)",
+                    " ".join(self._edge_command or ["edge-tts"]),
+                )
                 return
             LOGGER.warning("Online voice failed; falling back to Piper")
 

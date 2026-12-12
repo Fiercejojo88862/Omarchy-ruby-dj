@@ -181,6 +181,9 @@ Wants=pipewire.service
 [Service]
 Type=simple
 WorkingDirectory=$DIR
+# systemd user services start with PATH=/usr/local/bin:/usr/bin, which hides
+# ~/.local/bin/edge-tts and forces the Piper fallback voice. Keep it visible.
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin
 ExecStart=$DIR/run_dj.sh
 Restart=on-failure
 RestartSec=3
