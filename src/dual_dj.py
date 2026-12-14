@@ -52,7 +52,7 @@ def last_guest_name() -> str:
     return _RECENT_GUESTS[-1] if _RECENT_GUESTS else "Named guest"
 
 
-def _fallback_lines(topic: str, user_name: str = "Joseph",
+def _fallback_lines(topic: str, user_name: str = "",
                     guest_name: str = "Cleo Bennett") -> list[tuple[str, str]]:
     return [
         (PRIMARY_SPEAKER, f"Please welcome {guest_name}. What are your thoughts on {topic}?"),
@@ -83,12 +83,14 @@ def _ollama_base(settings) -> str:
 
 
 async def generate_banter(settings, topic: str, context: str = "",
-                          user_name: str = "Joseph",
+                          user_name: str = "",
                           guest_name: str = "Cleo Bennett",
                           guest_style: str = "conversational") -> list[tuple[str, str]]:
     """A named, open-ended guest conversation; fallback copy if offline."""
     base = _ollama_base(settings)
     model = getattr(settings, "ollama_model", "llama3.2:3b") or "llama3.2:3b"
+    listener = (f"Optional listener name: {user_name}; do not repeat it. "
+                if user_name.strip() else "")
     prompt = (
         f"Write 12-18 short alternating lines for a Silver Star Radio guest break. "
         f"Speakers: {PRIMARY_SPEAKER} (warm, bright, cute American pop host; no British slang) and "
@@ -99,8 +101,8 @@ async def generate_banter(settings, topic: str, context: str = "",
         f"wherever the conversation takes you; do not restrict the subject or invent facts. "
         f"Include reactions, questions, humor, and a natural ending. Under 22 words per line. "
         f"No emoji, no markdown. Starting topic: {topic}. Context: {context[:500]}. "
-        f"Optional listener name: {user_name}; do not repeat it. "
-        f"Format exactly 'DJ Ruby: ...' / '{guest_name}: ...'."
+        + listener
+        + f"Format exactly 'DJ Ruby: ...' / '{guest_name}: ...'."
     )
     if await _ollama_available(base):
         try:
@@ -192,7 +194,7 @@ def _make_silence(path: Path, seconds: float = 0.35, sr: int = 48000) -> None:
 
 async def render_dual_break(audio: AudioEngine, topic: str, *,
                             context: str = "", output: Path | None = None,
-                            user_name: str = "Joseph") -> Path:
+                            user_name: str = "") -> Path:
     """Render a named guest break; caller handles ducking/playback."""
     settings = audio.settings
     piper_bin = settings.piper_bin

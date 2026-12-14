@@ -119,7 +119,7 @@ async def suggest_companion(
     current_title: str,
     current_artist: str,
     *,
-    user_name: str = "Joseph",
+    user_name: str = "",
 ) -> dict | None:
     """Ask the on-board AI for ONE real song that blends well. None if shaky."""
     current_title = current_title.strip()

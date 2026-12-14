@@ -653,7 +653,7 @@ class DJOrchestrator:
         message = " ".join(message.split())[:800]
         title = str(payload.get("title") or "Time Capsule").strip()[:80]
         source = str(payload.get("source") or "").strip()
-        user = self.settings.user_name or "Joseph"
+        user = self.settings.user_name or "you"
         source_prefix = "Time-capsule reminder." if source == "time_capsule" else "On-air dedication."
         line = (
             f"Silver Star Radio {source_prefix} "
@@ -825,7 +825,8 @@ class DJOrchestrator:
         line = self.phrases.pick(name)
         # Personalize station + user name in the phrase book.
         line = line.replace("Silver Star Radio", self.settings.station_name)
-        line = line.replace("Joseph", self.settings.user_name)
+        if self.settings.user_name:
+            line = line.replace("{name}", self.settings.user_name)
         return line
 
     _PERSIST_KEYS = (

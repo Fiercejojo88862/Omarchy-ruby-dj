@@ -240,6 +240,34 @@ def americanize(text: str) -> str:
     return result
 
 
+# A weak/local model occasionally answers with note-taking output instead of an
+# on-air line ("Fact 4: The user is studying."). It must never reach the voice;
+# the caller then uses the pre-written fallback pool instead.
+_NOTE_LABEL_RE = re.compile(
+    r"^\W*(?:fact|note|notes|memory|summary|observation|cue|segment)\s*#?\d*\s*[:.\u2013-]",
+    re.IGNORECASE,
+)
+_NO_FACTS_RE = re.compile(
+    r"\bthere (?:is|are) no (?:new )?(?:stable )?facts\b", re.IGNORECASE
+)
+
+
+def is_note_style(text: str) -> bool:
+    """True if the line reads like a record/note rather than a person talking."""
+    t = (text or "").strip()
+    if not t:
+        return True
+    low = t.lower()
+    if _NOTE_LABEL_RE.match(low) or _NO_FACTS_RE.search(low):
+        return True
+    if "the user" in low or "user's" in low:
+        return True
+    rows = [row.strip() for row in t.splitlines() if row.strip()]
+    if len(rows) >= 3 and sum(1 for row in rows if row[-1:] not in ".?!") >= 2:
+        return True
+    return False
+
+
 # Terms of endearment are banned on air, so any that still slip past the prompt
 # get scrubbed here. Only vocative uses (set off by punctuation) are touched, so
 # "I love this song" or a song called "Angel" survives untouched.
@@ -467,7 +495,7 @@ class DJBrain:
         bpm: int | None = None,
         station_name: str = "",
         allow_ollama: bool = True,
-        user_name: str = "Joseph",
+        user_name: str = "",
         weather: str = "",
         time_weather: bool = True,
         mood: str = "",
@@ -631,10 +659,11 @@ class DJBrain:
         station_name: str = "",
         weather: str = "",
         time_weather: bool = True,
-        user_name: str = "Joseph",
+        user_name: str = "",
         mood: str = "",
     ) -> str:
         now = datetime.now().astimezone().strftime("%A, %I:%M %p %Z")
+        who = user_name.strip() or "He"
         current = (
             f"{current_title.strip() or 'an unknown track'} by "
             f"{current_artist.strip() or 'an unknown artist'}"
@@ -658,24 +687,24 @@ class DJBrain:
         elif event_type == "skip":
             if roast_intensity >= 60:
                 moment = (
-                    f"{user_name} skipped this song within the first seconds. Call out "
+                    f"{who} skipped this song within the first seconds. Call out "
                     "the impatience hard and make the quick skip the joke. Be sharp and "
                     "funny, not hateful."
                 )
             else:
-                moment = (f"{user_name} skipped this song within the first seconds. "
+                moment = (f"{who} skipped this song within the first seconds. "
                           "Playfully call out the impatience and react to the quick skip.")
         elif event_type == "taste":
             if roast_intensity >= 60:
                 moment = (
-                    f"{user_name} just changed the song. Roast the taste jump from the "
+                    f"{who} just changed the song. Roast the taste jump from the "
                     "previous track to this one, hard and specific. Go for a real laugh "
                     "at the expense of the song choice and the transition, not the person. "
                     "No slurs, no cruelty about looks, family, or health."
                 )
             else:
                 moment = (
-                    f"{user_name} just changed the song. Judge their taste with a playful, "
+                    f"{who} just changed the song. Judge their taste with a playful, "
                     "specific reaction to the jump from the previous track to this one. "
                     "Be playful but warm, and clearly comment on the transition."
                 )
@@ -698,9 +727,9 @@ class DJBrain:
             next_line = f"Next track: {upcoming}\n"
         return (
             f"Event: {event_type.upper()} — {moment}\n"
-            f"Station: {station_name.strip() or 'Joseph\'s Omarchy System'}\n"
-            f"User name: {user_name.strip() or 'the user'}\n"
-            f"Previous track: {previous}\n"
+            f"Station: {station_name.strip() or 'this station'}\n"
+            + (f"User name: {user_name.strip()}\n" if user_name.strip() else "")
+            + f"Previous track: {previous}\n"
             f"Current track: {current}\n"
             f"{next_line}"
             + _song_hints(fact, bpm)
@@ -727,7 +756,7 @@ class DJBrain:
         next_artist: str,
         previous_title: str,
         previous_artist: str,
-        user_name: str = "Joseph",
+        user_name: str = "",
         station_name: str = "",
         roast_intensity: int = 70,
     ) -> str:
@@ -754,7 +783,7 @@ class DJBrain:
             "next_artist": next_artist.strip() or "your new favorite",
             "previous_title": previous_title.strip() or "the last tune",
             "previous_artist": previous_artist.strip() or "that last artist",
-            "user": user_name.strip() or "Joseph",
+            "user": user_name.strip() or "friend",
             "station": station_name.strip() or ("Silver Star Radio"),
         }
         LOGGER.debug("Using DJ fallback kind=%s template=%s", kind, template)
@@ -815,6 +844,10 @@ class DJBrain:
         text = text.strip(" \"'")
 
         if not text:
+            return ""
+
+        if is_note_style(text):
+            LOGGER.debug("Discarding note-style model output: %r", text[:120])
             return ""
 
         sentences = _split_sentences(text)
