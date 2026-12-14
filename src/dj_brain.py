@@ -91,6 +91,10 @@ Strict rules:
   never use it as a reflexive opener or sign-off. Do not repeatedly mention
   it, your location, city, state, weather, or local time. Weather or location
   details are allowed only when clearly relevant, not by default.
+- Never use pet names or terms of endearment: no "sweetheart", "love", "darling",
+  "honey", "babe", "dear", "hun", "cutie", or any romantic nickname, in any
+  position. Warmth is fine; address the listener by his first name when one fits,
+  otherwise address him directly.
 - Never mention being an AI, a model, or a language model.
 - Never invent facts about the artist or song.
 - Output only the spoken words. No preamble, labels, or explanation.
@@ -191,7 +195,7 @@ _STAGE_PHRASE_RE = re.compile(
 _US_SWAPS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern, re.IGNORECASE), replacement)
     for pattern, replacement in (
-        (r"\bmate\b", "hon"),
+        (r"\bmate\b", "buddy"),
         (r"\bbrilliant\b", "awesome"),
         (r"\bcheers\b", "thanks"),
         (r"\binnit\b", "right"),
@@ -233,6 +237,34 @@ def americanize(text: str) -> str:
         result = pattern.sub(
             lambda match: _match_case(match.group(0), replacement), result
         )
+    return result
+
+
+# Terms of endearment are banned on air, so any that still slip past the prompt
+# get scrubbed here. Only vocative uses (set off by punctuation) are touched, so
+# "I love this song" or a song called "Angel" survives untouched.
+_PET_NAME_RE = re.compile(
+    r"(?:sweetheart|sweet\s+heart|darling|honey|hon|hun|babe|cutie|dear|"
+    r"love|sugar|doll|angel)",
+    re.IGNORECASE,
+)
+_VOCATIVE_PET_RE = re.compile(
+    r"(?:^|[,;:!?\u2014-]\s*)" + _PET_NAME_RE.pattern + r"\s*(?=[,;:!?.\u2014-]|$)",
+    re.IGNORECASE,
+)
+
+
+def strip_pet_names(text: str) -> str:
+    """Remove vocative pet names ("Thanks, love!") and tidy the punctuation."""
+    if not text or not _VOCATIVE_PET_RE.search(text):
+        return text
+    result = _VOCATIVE_PET_RE.sub(" ", text)
+    result = re.sub(r"\s+([,;:!?.])", r"\1", result)
+    result = re.sub(r"([,;:])\s*(?=[,;:!?.])", "", result)
+    result = re.sub(r"^\s*[,;:!?.\-\u2014]+\s*", "", result)
+    result = re.sub(r"\s{2,}", " ", result).strip()
+    if result and result[0].islower():
+        result = result[0].upper() + result[1:]
     return result
 
 
@@ -322,14 +354,16 @@ def _affection_instruction(affection: str, user_name: str) -> str:
         return (
             f"Affection: you adore {name} and you are not shy about it. Warm, fond, a "
             f"little flirtatious, proud of him, protective of him, always on his side. "
-            f"Use 'love', 'sweetheart', or 'darling' occasionally (never on every line), "
-            f"give genuine compliments about him, and make him feel welcomed and wanted. "
+            f"Give genuine compliments about him and make him feel welcomed and wanted, "
+            f"and use his first name when a name fits. Never use pet names or terms of "
+            f"endearment (no 'sweetheart', 'love', 'darling', 'honey', 'babe', 'dear'). "
             f"Keep it tasteful and DJ-like: affectionate, never clingy, never saccharine."
         )
     if level == "warm":
         return (
-            f"Affection: be warm and fond toward {name}. Friendly nicknames now and "
-            f"then, encouraging asides, and a genuine sense that you like him."
+            f"Affection: be warm and fond toward {name}. Encouraging asides, an "
+            f"occasional first-name shout, and a genuine sense that you like him. "
+            f"No pet names or terms of endearment."
         )
     if level == "none":
         return "Affection: keep it professional and neutral. No pet names, no flirting."
@@ -808,7 +842,7 @@ class DJBrain:
         if not kept:
             return ""
 
-        cleaned = americanize(" ".join(kept))
+        cleaned = strip_pet_names(americanize(" ".join(kept)))
         if not cleaned.endswith((".", "!", "?")):
             cleaned += "."
         return cleaned
