@@ -3,7 +3,7 @@
 // @namespace    ruby.dj-cara.apple-music
 // @version      2.6.0
 // @description  Sends MusicKit/DOM playback telemetry and the next queued track to DJ Cara.
-// @author       Joseph / Ruby
+// @author       Ruby
 // @match        https://music.apple.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
