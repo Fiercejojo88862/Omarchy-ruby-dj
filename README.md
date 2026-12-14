@@ -113,9 +113,16 @@ The `enabled` flag in `/status` and `/health` matches the bar icon.
 
 ## Suggestion scorekeeper
 
-**Suggestion mode** (`DJ_SUGGESTION_MODE`, default off; app switch
-"Suggestion scorekeeper"; one-shot button **Suggest Blend**; action
-`suggest_blend`):
+**Suggestion mode** (`DJ_SUGGESTION_MODE`, default off; app dropdown
+**Suggest a song** → "Only when I ask" / "After every track"; one-shot button
+**Suggest Blend**; action `suggest_blend`):
+
+- **On request (default):** she suggests only when you press **Suggest
+  Blend**, or ask out loud — "Ruby, suggest a song", "what should I play",
+  "recommend a track", "what would go well next". The voice path posts
+  `{"action":"suggest"}` to the daemon's loopback `/control`, and she speaks
+  the pick herself; `ruby-dj.py suggest` does the same from a terminal
+  (`ruby-dj.py auto_suggest on|off` flips the mode).
 
 - DJ Ruby picks **one specific real song that blends well** with the current
   track and says why. It never claims invented facts, never respells names,
@@ -130,8 +137,10 @@ The `enabled` flag in `/status` and `/health` matches the bar icon.
   takes the opposite — a tease/sarcastic roast of the miss, sharper when
   **Roast intensity** is up. She never blames or insults *you*; the target
   is only whether her suggestion was heeded.
-- With suggestion mode on, a new suggestion is made for the next track after
-  each track change (and her verdict on the previous suggestion comes first).
+- With **After every track** selected, a new suggestion is made for the next
+  track after each track change (and her verdict on the previous suggestion
+  comes first). With **Only when I ask**, nothing is spoken until you press
+  the button or ask her by voice.
 - Live controls `suggestion_mode`; snapshot echo `suggestion_mode`.
 
 ## Josephs AM Autofade

@@ -261,7 +261,24 @@ ApplicationWindow {
             Switch { text: qsTr("Automix (blend end of song) 🎧"); checked: backend.automix; onToggled: backend.setAutomix(checked); enabled: backend.online }
             Switch { text: qsTr("Automix silence trim"); checked: backend.automixSilenceTrim; onToggled: backend.setAutomixSilenceTrim(checked); enabled: backend.online }
             Switch { text: qsTr("Taste judgments"); checked: backend.taste; onToggled: backend.setTaste(checked); enabled: backend.online }
-            Switch { text: qsTr("Suggestion scorekeeper"); checked: backend.suggestionMode; onToggled: backend.setSuggestionMode(checked); enabled: backend.online }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { text: qsTr("Suggest a song"); color: "#9aa3ad"; Layout.preferredWidth: 120 }
+                ComboBox {
+                    Layout.fillWidth: true
+                    model: [qsTr("Only when I ask"), qsTr("After every track")]
+                    currentIndex: backend.suggestionMode ? 1 : 0
+                    onActivated: (i) => backend.setSuggestionMode(i === 1)
+                    enabled: backend.online
+                }
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                color: "#6b7480"; font.pixelSize: 10
+                text: backend.suggestionMode
+                    ? qsTr("Auto: DJ Ruby picks a blendable song after every track, then grades what you actually play.")
+                    : qsTr("On request: she only suggests when you press Suggest Blend, or say \"Ruby, suggest a song\" (also \"what should I play\" / \"recommend a track\").")
+            }
             Switch { text: qsTr("Desktop notifications"); checked: backend.notifications; onToggled: backend.setNotifications(checked); enabled: backend.online }
 
             RowLayout {
