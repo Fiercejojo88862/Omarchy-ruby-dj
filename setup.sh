@@ -236,6 +236,18 @@ if command -v curl >/dev/null 2>&1 && [[ -n "$OLLAMA_URL_VALUE" ]]; then
     fi
 fi
 
+# --- First-run introduction (printed now, spoken by DJ Ruby on first switch-on)
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dj-cara"
+if [[ ! -f "$STATE_DIR/first_run_done" ]]; then
+    printf '\n%s\n' "${BOLD}Meet DJ Ruby — first-run introduction${RESET}"
+    printf '%s\n' "DJ Ruby will also speak this introduction the first time the station is switched on."
+    if [[ -x ".venv/bin/python" ]]; then
+        .venv/bin/python -m src.first_run --print || warn "Could not print the introduction."
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -m src.first_run --print || warn "Could not print the introduction."
+    fi
+fi
+
 printf '\n%s\n' "${BOLD}Setup complete.${RESET}"
 printf '%s\n' "1. Install userscript/apple_music_bridge.user.js in Violentmonkey or Tampermonkey."
 printf '%s\n' "2. Open https://music.apple.com/ and start a song in Firefox."

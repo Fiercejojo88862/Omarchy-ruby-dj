@@ -279,7 +279,7 @@ void Backend::panicUnDuck() { performAction(QStringLiteral("panic_un_duck")); }
 
 void Backend::setUserName(const QString &name)
 {
-    m_userName = name.trimmed().isEmpty() ? QStringLiteral("Joseph") : name.trimmed();
+    m_userName = name.trimmed().isEmpty() ? QStringLiteral("") : name.trimmed();
     emit stateChanged();
     postControl(QJsonObject{{QStringLiteral("user_name"), m_userName}});
 }
@@ -353,7 +353,7 @@ void Backend::amAutofade()
     QJsonArray sources;
     if (!m_mixFileA.isEmpty()) { sources.append(m_mixFileA); }
     if (!m_mixFileB.isEmpty()) { sources.append(m_mixFileB); }
-    QJsonObject body{{QStringLiteral("action"), QStringLiteral("josephs_am_autofade")},
+    QJsonObject body{{QStringLiteral("action"), QStringLiteral("am_autofade")},
                      {QStringLiteral("sources"), sources},
                      {QStringLiteral("silence_trim"), true},
                      {QStringLiteral("tempo_match"), true},
@@ -375,7 +375,7 @@ void Backend::amAutofadeFx()
         QStringLiteral("warm"), QStringLiteral("bass_boost"),
         QStringLiteral("echo"), QStringLiteral("vocal_boost"),
         QStringLiteral("clarity"), QStringLiteral("wide")};
-    QJsonObject body{{QStringLiteral("action"), QStringLiteral("josephs_am_autofade")},
+    QJsonObject body{{QStringLiteral("action"), QStringLiteral("am_autofade")},
                      {QStringLiteral("sources"), sources},
                      {QStringLiteral("silence_trim"), true},
                      {QStringLiteral("tempo_match"), true},
@@ -383,7 +383,7 @@ void Backend::amAutofadeFx()
                      {QStringLiteral("transitions"), transitions},
                      {QStringLiteral("effects"), effects},
                      {QStringLiteral("effect_mode"), QStringLiteral("rotate")},
-                     {QStringLiteral("output"), QDir::homePath() + QStringLiteral("/Music/DJ Ruby/Autofade/josephs_am_autofade_fx.m4a")}};
+                     {QStringLiteral("output"), QDir::homePath() + QStringLiteral("/Music/DJ Ruby/Autofade/am_autofade_fx.m4a")}};
     postControl(body);
     QTimer::singleShot(2000, this, &Backend::refresh);
 }

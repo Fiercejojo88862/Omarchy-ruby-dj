@@ -19,7 +19,7 @@ the internet; nothing leaves your machine.
   → `/usr/local/bin` / `/usr/bin` → `python -m edge_tts`. systemd user services
   start with `PATH=/usr/local/bin:/usr/bin`, which used to hide
   `~/.local/bin/edge-tts` and silently force the Piper fallback; `dj-cara.service`
-  now sets `Environment=PATH=/home/josephs/.local/bin:/usr/local/bin:/usr/bin`.
+  now sets `Environment=PATH=~/.local/bin:/usr/local/bin:/usr/bin`.
 - **Fallback Piper voice is American too:** `en_US-amy-medium`
   (`~/.local/share/piper/en_US-amy-medium.onnx`) replaces British Cori.
 - **Popups, not silence:** if the online voice fails, a **Ruby AI** notification
@@ -49,12 +49,12 @@ to `~/.local/state/dj-cara/dj-cara.log`).
 
 ## The Omarchy bar toggle
 
-Plugin `josephs.dj-ruby` (in `~/.config/omarchy/plugins/josephs.dj-ruby/`)
+The DJ Ruby bar plugin (in `~/.config/omarchy/plugins/<plugin-id>/`)
 adds her face as a toggle icon next to the screen-recording / stay-awake indicators in **centerBegin**:
 
 ```bash
-omarchy plugin enable josephs.dj-ruby right
-omarchy bar put josephs.dj-ruby --section centerBegin --index 1
+omarchy plugin enable <plugin-id> right
+omarchy bar put <plugin-id> --section centerBegin --index 1
 ```
 
 - Left click **off**: DJ Ruby synthesizes a dramatic sign-off with a
@@ -143,7 +143,7 @@ The `enabled` flag in `/status` and `/health` matches the bar icon.
   the button or ask her by voice.
 - Live controls `suggestion_mode`; snapshot echo `suggestion_mode`.
 
-## Josephs AM Autofade
+## AM Autofade
 
 **Full-song offline renderer** ("Apple-Music-style" but builds what the live
 overlay can't). Render a complete seamlessly blended output from **local or
@@ -160,21 +160,21 @@ licensed audio**; nothing is invented; **Apple Music DRM can't be rendered**.
   `tremolo`, `phaser`, `wide`, `nightcore`, `slowed`; `effects=[...]`;
   `effect_mode`: `rotate`, `round_robin`, `all`, `per_song`, `random`,
   `none`; `effect_mode="all"` chains every chosen effect per track.
-- **App `Josephs AM Autofade FX`:** renders Mix A + Mix B with
+- **App `AM Autofade FX`:** renders Mix A + Mix B with
   `transitions` = equal_power/warm/quick/slow/dream/smooth,
   `effects` = warm/bass_boost/echo/vocal_boost/clarity/wide, `effect_mode`
-  = rotate, output `~/Music/DJ Ruby/Autofade/josephs_am_autofade_fx.m4a`.
-- App `Josephs AM Autofade` remains plain equal-power. CLI adds
+  = rotate, output `~/Music/DJ Ruby/Autofade/am_autofade_fx.m4a`.
+- App `AM Autofade` remains plain equal-power. CLI adds
   `--transitions`, `--transition-style`, `--effects`, `--effect-mode`.
 
-- **CLI:** `python -m src.josephs_am_autofade a.m4a b.m4a c.m4a out.m4a`
+- **CLI:** `python -m src.am_autofade a.m4a b.m4a c.m4a out.m4a`
   (`--overlap`, `--no-silence-trim`, `--no-tempo-match`; output `.m4a`/`.mp3`;
   unreadable + unsupported + empty files are **skipped with reasons**, never
   replaced).
-- **API:** `render_josephs_am_autofade(sources, output, AmAutofadeOptions(...))`.
-- **DJ app button `Josephs AM Autofade`:** renders `Mix A` + `Mix B` local
+- **API:** `render_am_autofade(sources, output, AmAutofadeOptions(...))`.
+- **DJ app button `AM Autofade`:** renders `Mix A` + `Mix B` local
   files (accepts any mix of `AUDIO_EXTENSIONS`); control action
-  `josephs_am_autofade` with `sources`, `output`, `overlap_seconds`,
+  `am_autofade` with `sources`, `output`, `overlap_seconds`,
   `silence_trim`, `tempo_match`, `equal_power`, `adaptive_overlap`,
   `transition_style`, `transitions`, `effects`, `effect_mode`.
 - **What it adds over live Automix:**
@@ -200,7 +200,7 @@ licensed audio**; nothing is invented; **Apple Music DRM can't be rendered**.
 ## Automix
 
 DJ Ruby live-stream overlay: recorder tail + incoming + equal-power + trim.
-(See `Josephs AM Autofade` above for full-song rendering.)
+(See `AM Autofade` above for full-song rendering.)
 
 `AUTOMIX_ENABLED=true` (default). At the end of every track she records the
 last `AUTOMIX_TAIL_SECONDS` (6 s) of the outgoing audio from Firefox's sink,

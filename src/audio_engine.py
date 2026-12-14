@@ -29,7 +29,7 @@ SIGNOFF_WAV = Path("/tmp/dj_cara_signoff.wav")
 _AUDIO_APPS = ("firefox", "spotify", "vlc", "sidra")
 
 EDGE_TTS_NAME = "edge-tts"
-# A failing online voice should tell Joseph once, not once per announcement.
+# A failing online voice should tell the listener once, not once per announcement.
 VOICE_ALERT_INTERVAL = 300.0
 
 

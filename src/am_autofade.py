@@ -1,7 +1,7 @@
-"""Josephs AM Autofade — full-song offline Automix renderer.
+"""AM Autofade — full-song offline Automix renderer.
 
 Unlike DJ Ruby's live tail-overlay (which can only blend already-captured
-endings into incoming songs), Josephs AM Autofade renders whole songs from
+endings into incoming songs), AM Autofade renders whole songs from
 scratch, per transition:
 
 - per-song **silence trim inside tracks**: leading + trailing silence removed
@@ -228,7 +228,7 @@ def _clamp(rate: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, rate))
 
 
-async def render_josephs_am_autofade(
+async def render_am_autofade(
     sources: list[str | Path],
     output: str | Path,
     options: AmAutofadeOptions | None = None,
@@ -255,7 +255,7 @@ async def render_josephs_am_autofade(
     if not source_paths:
         raise ValueError("no usable local audio sources; nothing rendered")
 
-    tmp = Path(tempfile.mkdtemp(prefix="josephs_am_autofade_"))
+    tmp = Path(tempfile.mkdtemp(prefix="am_autofade_"))
     rendered_paths: list[Path] = []
     trimmed: list[Path] = []
 
@@ -407,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
     import asyncio
     import sys
 
-    parser = argparse.ArgumentParser(prog="josephs_am_autofade", description=__doc__)
+    parser = argparse.ArgumentParser(prog="am_autofade", description=__doc__)
     parser.add_argument("sources", nargs="+", help="local/licensed audio files")
     parser.add_argument("output", help="output .m4a or .mp3")
     parser.add_argument("--overlap", type=float, default=5.0)
@@ -432,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
     output = args.output
     # FFmpeg needs output last; CLI passes output separately.
     try:
-        report = asyncio.run(render_josephs_am_autofade(sources, output, opts))
+        report = asyncio.run(render_am_autofade(sources, output, opts))
     except ValueError as exc:
         print(f"error: {exc}")
         return 1

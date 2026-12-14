@@ -201,7 +201,7 @@ private:
     bool m_automixSilenceTrim = true;
     int m_duckPercent = 25;
     QString m_lastLine;
-    QString m_userName = QStringLiteral("Joseph");
+    QString m_userName;
     QString m_stationName;
     QString m_mixSongA;
     QString m_mixSongB;

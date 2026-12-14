@@ -189,18 +189,18 @@ class DJOrchestrator:
                         source, payload.get("output_dir") or None,
                     )
                     self._record_last_line("REMIX", f"Rendered {len(outputs)} remix versions")
-                elif action_key in {"josephs_am_autofade", "am_autofade", "autofade", "am_auto_fade"}:
-                    from .josephs_am_autofade import render_josephs_am_autofade, AmAutofadeOptions
+                elif action_key in {"am_autofade", "autofade", "am_auto_fade"}:
+                    from .am_autofade import render_am_autofade, AmAutofadeOptions
                     raw_sources = payload.get("sources") or payload.get("source_files") or payload.get("audio") or []
                     if isinstance(raw_sources, str):
                         raw_sources = [raw_sources]
                     raw_sources = [str(s) for s in raw_sources if str(s).strip()]
                     if not raw_sources:
-                        raise ValueError("Josephs AM Autofade needs local/licensed source audio files")
+                        raise ValueError("AM Autofade needs local/licensed source audio files")
                     output = payload.get("output") or payload.get("output_path")
                     if not output:
                         output_dir = Path(payload.get("output_dir") or (Path.home() / "Music" / "DJ Ruby" / "Autofade"))
-                        output = output_dir / "josephs_am_autofade.m4a"
+                        output = output_dir / "am_autofade.m4a"
                     opts = AmAutofadeOptions(
                         overlap_seconds=float(payload.get("overlap_seconds") or payload.get("overlap") or 5.0),
                         silence_trim=payload.get("silence_trim", True) is not False,
@@ -212,8 +212,8 @@ class DJOrchestrator:
                         effects=_string_list(payload.get("effects") or payload.get("fx") or payload.get("track_effects") or []),
                         effect_mode=str(payload.get("effect_mode") or payload.get("fx_mode") or "rotate"),
                     )
-                    report = await render_josephs_am_autofade(raw_sources, output, opts)
-                    self._record_last_line("JOSEPHS AM AUTOFADE", f"Rendered {report.output}")
+                    report = await render_am_autofade(raw_sources, output, opts)
+                    self._record_last_line("AM AUTOFADE", f"Rendered {report.output}")
                 elif action_key in {
                     "fx", "scratch", "disc_scratch", "scratch_burst",
                     "rewind", "backspin", "airhorn", "beat_drop", "clap",
@@ -1004,6 +1004,29 @@ class DJOrchestrator:
             "brain_mode": self.brain.last_mode,
         }
 
+    async def _maybe_first_run_intro(self) -> bool:
+        """Speak the full first-run introduction once, then never again."""
+        if self.dry_run or not self.enabled:
+            return False
+        try:
+            from . import first_run
+        except Exception:
+            LOGGER.exception("First-run intro module unavailable")
+            return False
+        state_dir = self.settings.state_dir
+        if not first_run.should_introduce(state_dir):
+            return False
+        text = first_run.intro_text(
+            station_name=self.settings.station_name,
+            announce_every=self.settings.announce_every_n_tracks,
+            outro_seconds=self.settings.outro_trigger_seconds,
+            model=self.settings.ollama_model,
+        )
+        await self.audio.broadcast_announcement(text)
+        first_run.mark_done(state_dir)
+        LOGGER.info("DJ Ruby played the first-run introduction")
+        return True
+
     async def set_enabled(self, enabled: bool) -> bool:
         enabled = bool(enabled)
         if enabled == self.enabled:
@@ -1021,9 +1044,10 @@ class DJOrchestrator:
             self.last_taste_at = time.monotonic()
             if not self.dry_run:
                 try:
-                    await self.audio.broadcast_announcement(
-                        self._phrase("return") + _pick_callback("return")
-                    )
+                    if not await self._maybe_first_run_intro():
+                        await self.audio.broadcast_announcement(
+                            self._phrase("return") + _pick_callback("return")
+                        )
                 except Exception:
                     LOGGER.exception("Could not play DJ Ruby's return line")
         else:
@@ -1643,6 +1667,11 @@ async def _run_daemon(
         LOGGER.info("DJ Ruby is currently switched OFF (persisted state).")
     if dry_run:
         LOGGER.info("Dry run: no Piper synthesis, ducking, or playback will occur.")
+    else:
+        try:
+            await orchestrator._maybe_first_run_intro()
+        except Exception:
+            LOGGER.exception("First-run introduction failed; will retry next start")
 
     tasks = {bridge_task, watch_task, orchestrator_task, stop_task}
     if listening_task is not None:

@@ -21,7 +21,7 @@ Or run directly: `build/ruby-dj`. Requires `dj-cara.service` running
 ## Builds with the current package
 
 `dj-cara` already ships `ruby-dj-app`; building it needs no new packages. This
-app **does not replace** the Omarchy bar widget `josephs.ruby-dj`; both talk to
+app **does not replace** the Omarchy bar widget; both talk to
 the same daemon.
 
 ## Agent/CLI
